@@ -1,0 +1,808 @@
+import { GoogleGenAI } from '@google/genai';
+import {
+  enrichClassificationOutput,
+  enrichConversationOutput,
+  enrichMessageOutput,
+} from '@/lib/ai/phase2-enrichment';
+import {
+  getCombinedClassificationPrompt,
+  PROMPT_REGISTRY,
+} from '@/lib/ai/prompts';
+import {
+  analyzeConversationWithRulesBaseline,
+  classifyWithRulesBaseline,
+  generateMessageWithRulesBaseline,
+} from '@/lib/ai/rules-baseline';
+import {
+  CLASSIFICATION_JSON_SCHEMA,
+  classificationOutputSchema,
+  CONVERSATION_ANALYSIS_JSON_SCHEMA,
+  conversationAnalysisOutputSchema,
+  MESSAGE_GENERATION_JSON_SCHEMA,
+  messageGenerationOutputSchema,
+  TARGET_ACCOUNT_DISCOVERY_JSON_SCHEMA,
+  targetAccountDiscoveryOutputSchema,
+  type ClassificationOutput,
+  type ConversationAnalysisOutput,
+  type MessageGenerationOutput,
+  type TargetAccountDiscoveryOutput,
+} from '@/lib/ai/schemas';
+import type { MessageStrategy } from '@/lib/constants';
+import type {
+  ContactRecord,
+  ConversationMessageRecord,
+  OpportunityScoreRecord,
+  ProductOpportunityName,
+  UserPreferencesRecord,
+} from '@/lib/db/types';
+import { sha256Short } from '@/lib/utils';
+
+export type AIProviderName = 'gemini' | 'openai' | 'rules_baseline';
+
+export interface AIExecutionMeta {
+  provider: AIProviderName;
+  model: string;
+  prompt_id: string;
+  prompt_version: string;
+  status: 'success' | 'fallback' | 'error';
+  is_genuine_ai: boolean;
+  is_fallback_warning: boolean;
+  latency_ms: number;
+  input_tokens_est: number;
+  output_tokens_est: number;
+  input_tokens_actual: number | null;
+  output_tokens_actual: number | null;
+  thought_tokens_actual: number | null;
+  usage_source: 'actual' | 'estimated';
+  estimated_cost_usd: number;
+  input_hash: string;
+  error_message: string | null;
+}
+
+export interface AIResult<T> {
+  data: T;
+  meta: AIExecutionMeta;
+}
+
+interface UsageInfo {
+  inputTokensActual: number | null;
+  outputTokensActual: number | null;
+  thoughtTokensActual: number | null;
+}
+
+const REQUEST_TIMEOUT_MS = 28_000;
+const MAX_RETRIES = 2;
+
+export const MODEL_PRICING_PER_1M_USD: Record<string, { input: number; output: number }> = {
+  'gemini-4-hydrogen': { input: 1.5, output: 7.5 },
+  'gemini-4-neon': { input: 1.5, output: 7.5 },
+  'gemini-3.8-flash': { input: 0.5, output: 2.5 },
+  'gemini-3.6-flash': { input: 0.4, output: 2.0 },
+  'gemini-3.5-flash-lite': { input: 0.1, output: 0.4 },
+  'gpt-4o-mini': { input: 0.15, output: 0.6 },
+};
+
+function estimateTokens(text: string): number {
+  return Math.max(1, Math.ceil(text.length / 4));
+}
+
+export function calculateCostUsd(
+  provider: AIProviderName,
+  model: string,
+  inputTokens: number,
+  outputTokens: number,
+  thoughtTokens = 0,
+): number {
+  if (provider === 'rules_baseline') return 0;
+  const pricing =
+    MODEL_PRICING_PER_1M_USD[model] ||
+    (provider === 'gemini' ? { input: 1.5, output: 7.5 } : { input: 0.15, output: 0.6 });
+  const totalOut = outputTokens + thoughtTokens;
+  return Number((((inputTokens * pricing.input + totalOut * pricing.output) / 1_000_000)).toFixed(6));
+}
+
+async function withTimeoutAndRetry<T>(
+  fn: () => Promise<T>,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  retries = MAX_RETRIES,
+): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      return await Promise.race([
+        fn(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`AI request timed out after ${timeoutMs}ms`)), timeoutMs),
+        ),
+      ]);
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isRetryable = /\b(429|500|502|503|504|rate limit|timeout|overloaded|econnreset|fetch failed)\b/i.test(msg);
+      if (!isRetryable || attempt === retries) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 700 * 2 ** attempt));
+    }
+  }
+  throw lastErr;
+}
+
+export function getAIStatus() {
+  const geminiConfigured = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const openaiConfigured = Boolean(process.env.OPENAI_API_KEY?.trim());
+  const defaultOverride = process.env.NRI_DEFAULT_AI_PROVIDER?.trim() as AIProviderName | undefined;
+  let activeProvider: AIProviderName = 'rules_baseline';
+  if (defaultOverride === 'gemini' && geminiConfigured) activeProvider = 'gemini';
+  else if (defaultOverride === 'openai' && openaiConfigured) activeProvider = 'openai';
+  else if (geminiConfigured) activeProvider = 'gemini';
+  else if (openaiConfigured) activeProvider = 'openai';
+
+  return {
+    gemini_configured: geminiConfigured,
+    openai_configured: openaiConfigured,
+    active_provider: activeProvider,
+    gemini_model: process.env.NRI_GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
+    gemini_fallback_model: 'gemini-3.5-flash-lite',
+    openai_model: process.env.NRI_OPENAI_MODEL?.trim() || 'gpt-4o-mini',
+  };
+}
+
+function resolveProvider(preferred?: AIProviderName): {
+  provider: AIProviderName;
+  model: string;
+} {
+  const status = getAIStatus();
+  const choice = preferred || status.active_provider;
+  if (choice === 'gemini' && status.gemini_configured) {
+    return { provider: 'gemini', model: status.gemini_model };
+  }
+  if (choice === 'openai' && status.openai_configured) {
+    return { provider: 'openai', model: status.openai_model };
+  }
+  if (status.gemini_configured && choice !== 'rules_baseline') {
+    return { provider: 'gemini', model: status.gemini_model };
+  }
+  if (status.openai_configured && choice !== 'rules_baseline') {
+    return { provider: 'openai', model: status.openai_model };
+  }
+  return { provider: 'rules_baseline', model: 'deterministic-v2' };
+}
+
+function safeJsonParse(raw: string): unknown {
+  const trimmed = raw.trim();
+  const cleaned = trimmed
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim();
+  return JSON.parse(cleaned);
+}
+
+function extractGeminiUsage(interaction: unknown): UsageInfo {
+  const usage = (interaction as { usage?: Record<string, unknown> })?.usage;
+  if (!usage || typeof usage !== 'object') {
+    return { inputTokensActual: null, outputTokensActual: null, thoughtTokensActual: null };
+  }
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  return {
+    inputTokensActual: num(usage.total_input_tokens),
+    outputTokensActual: num(usage.total_output_tokens),
+    thoughtTokensActual: num(usage.total_thought_tokens),
+  };
+}
+
+async function callGeminiStructured<T>(params: {
+  model: string;
+  systemInstruction: string;
+  userPrompt: string;
+  jsonSchema: Record<string, unknown>;
+  validate: (input: unknown) => T;
+  useGoogleSearch?: boolean;
+}): Promise<{ parsed: T; rawOutput: string; usedModel: string; usage: UsageInfo }> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) throw new Error('GEMINI_API_KEY is not configured');
+
+  const client = new GoogleGenAI({ apiKey });
+  const candidates =
+    params.model === 'gemini-3.5-flash-lite'
+      ? [params.model]
+      : [params.model, 'gemini-3.5-flash-lite'];
+
+  let lastErr: unknown;
+  for (const modelName of candidates) {
+    try {
+      const result = await withTimeoutAndRetry(
+        async () => {
+          const timeoutForModel = modelName === 'gemini-3.5-flash-lite' ? REQUEST_TIMEOUT_MS : 18_000;
+          const requestBody: Record<string, unknown> = {
+            model: modelName,
+            system_instruction: params.systemInstruction,
+            input: params.userPrompt,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: params.jsonSchema,
+            },
+            store: false,
+          };
+          if (params.useGoogleSearch) {
+            requestBody.tools = [{ type: 'google_search' }];
+          } else if (modelName.startsWith('gemini-4')) {
+            requestBody.generation_config = { thinking_level: 'low' };
+          }
+
+          const interaction = await Promise.race([
+            client.interactions.create(requestBody as Parameters<typeof client.interactions.create>[0]),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error(`AI request timed out after ${timeoutForModel}ms on ${modelName}`)), timeoutForModel),
+            ),
+          ]);
+
+          const rawText = (interaction as { output_text?: string }).output_text;
+          if (!rawText) {
+            throw new Error(`Gemini API (${modelName}) returned empty output_text`);
+          }
+          return {
+            parsed: params.validate(safeJsonParse(rawText)),
+            rawOutput: rawText,
+            usedModel: modelName,
+            usage: extractGeminiUsage(interaction),
+          };
+        },
+        REQUEST_TIMEOUT_MS,
+        modelName === params.model && candidates.length > 1 ? 0 : 1,
+      );
+      return result;
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isRetryableOnFallback = /\b(429|500|502|503|504|high demand|overloaded|timeout|not found|404)\b/i.test(msg);
+      if (!isRetryableOnFallback) throw err;
+    }
+  }
+  throw lastErr;
+}
+
+async function callOpenAIStructured<T>(params: {
+  model: string;
+  systemInstruction: string;
+  userPrompt: string;
+  validate: (input: unknown) => T;
+}): Promise<{ parsed: T; rawOutput: string; usedModel: string; usage: UsageInfo }> {
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!apiKey) throw new Error('OPENAI_API_KEY is not configured');
+
+  return withTimeoutAndRetry(async () => {
+    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: params.model,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: params.systemInstruction },
+          { role: 'user', content: params.userPrompt },
+        ],
+        temperature: 0.25,
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`OpenAI API error (${res.status}): ${errText.slice(0, 240)}`);
+    }
+    const payload = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+    };
+    const content = payload.choices?.[0]?.message?.content;
+    if (!content) throw new Error('OpenAI API returned empty content');
+    return {
+      parsed: params.validate(safeJsonParse(content)),
+      rawOutput: content,
+      usedModel: params.model,
+      usage: {
+        inputTokensActual: payload.usage?.prompt_tokens ?? null,
+        outputTokensActual: payload.usage?.completion_tokens ?? null,
+        thoughtTokensActual: 0,
+      },
+    };
+  });
+}
+
+function serializeVerifiedContact(contact: ContactRecord): string {
+  return JSON.stringify(
+    {
+      full_name: contact.full_name,
+      current_designation: contact.current_designation,
+      company_name: contact.company_name,
+      industry: contact.industry,
+      location: contact.location,
+      linkedin_url: contact.linkedin_url,
+      professional_background: contact.professional_background,
+      relevant_experience: contact.relevant_experience,
+      relationship_context: contact.relationship_context,
+      connected_on: contact.connected_on,
+      last_interaction_date: contact.last_interaction_date,
+      existing_conversation_notes: contact.existing_conversation_notes,
+      tags: contact.tags,
+      data_source: contact.data_source,
+      verified_vs_inferred_fields: contact.field_provenance,
+    },
+    null,
+    2,
+  );
+}
+
+function buildSuccessMeta(params: {
+  provider: AIProviderName;
+  usedModel: string;
+  promptId: string;
+  promptVersion: string;
+  start: number;
+  inTokEst: number;
+  outTokEst: number;
+  usage: UsageInfo;
+  inputHash: string;
+}): AIExecutionMeta {
+  const hasActual = params.usage.inputTokensActual !== null && params.usage.outputTokensActual !== null;
+  const inTok = hasActual ? params.usage.inputTokensActual! : params.inTokEst;
+  const outTok = hasActual ? params.usage.outputTokensActual! : params.outTokEst;
+  const thoughtTok = params.usage.thoughtTokensActual ?? 0;
+
+  return {
+    provider: params.provider,
+    model: params.usedModel,
+    prompt_id: params.promptId,
+    prompt_version: params.promptVersion,
+    status: 'success',
+    is_genuine_ai: true,
+    is_fallback_warning: false,
+    latency_ms: Date.now() - params.start,
+    input_tokens_est: params.inTokEst,
+    output_tokens_est: params.outTokEst,
+    input_tokens_actual: params.usage.inputTokensActual,
+    output_tokens_actual: params.usage.outputTokensActual,
+    thought_tokens_actual: params.usage.thoughtTokensActual,
+    usage_source: hasActual ? 'actual' : 'estimated',
+    estimated_cost_usd: calculateCostUsd(params.provider, params.usedModel, inTok, outTok, thoughtTok),
+    input_hash: params.inputHash,
+    error_message: null,
+  };
+}
+
+function buildFallbackMeta(params: {
+  promptId: string;
+  promptVersion: string;
+  start: number;
+  inTokEst: number;
+  inputHash: string;
+  errorMessage: string | null;
+}): AIExecutionMeta {
+  return {
+    provider: 'rules_baseline',
+    model: 'deterministic-v2',
+    prompt_id: params.promptId,
+    prompt_version: params.promptVersion,
+    status: 'fallback',
+    is_genuine_ai: false,
+    is_fallback_warning: true,
+    latency_ms: Date.now() - params.start,
+    input_tokens_est: params.inTokEst,
+    output_tokens_est: 0,
+    input_tokens_actual: null,
+    output_tokens_actual: null,
+    thought_tokens_actual: null,
+    usage_source: 'estimated',
+    estimated_cost_usd: 0,
+    input_hash: params.inputHash,
+    error_message: params.errorMessage,
+  };
+}
+
+export async function runContactClassification(
+  contact: ContactRecord,
+  prefs?: Pick<UserPreferencesRecord, 'ai_provider' | 'gemini_model' | 'openai_model'>,
+  options?: { strictNoFallback?: boolean },
+): Promise<AIResult<ClassificationOutput>> {
+  const start = Date.now();
+  const promptDef = PROMPT_REGISTRY['classification-engine'];
+  const serialized = serializeVerifiedContact(contact);
+  const inputHash = sha256Short(serialized);
+  const { provider, model } = resolveProvider(prefs?.ai_provider);
+  const activeModel =
+    provider === 'gemini'
+      ? prefs?.gemini_model || model
+      : provider === 'openai'
+        ? prefs?.openai_model || model
+        : model;
+
+  if (provider === 'rules_baseline') {
+    if (options?.strictNoFallback) {
+      throw new Error('Strict AI mode enabled, but no Gemini or OpenAI API key is active.');
+    }
+    const data = enrichClassificationOutput(contact, classifyWithRulesBaseline(contact));
+    return {
+      data,
+      meta: buildFallbackMeta({
+        promptId: promptDef.id,
+        promptVersion: promptDef.version,
+        start,
+        inTokEst: 0,
+        inputHash,
+        errorMessage: null,
+      }),
+    };
+  }
+
+  const userPrompt = `Analyze this existing LinkedIn connection for NatureXpress and populate product_matches for ALL 5 opportunities (Doctor Diary, TaxoBrain, EUDR Compliance, Investment, Strategic Partnerships). Use ONLY verified/supplied fields — do not invent facts. If insufficient info exists, set insufficient_info: true, confidence_level: "Low", and recommended_motion: "skip".\n\nCONTACT DATA:\n${serialized}`;
+  const sysPrompt = getCombinedClassificationPrompt();
+  const inTok = estimateTokens(sysPrompt + userPrompt);
+
+  try {
+    const res =
+      provider === 'gemini'
+        ? await callGeminiStructured({
+            model: activeModel,
+            systemInstruction: sysPrompt,
+            userPrompt,
+            jsonSchema: CLASSIFICATION_JSON_SCHEMA,
+            validate: (v) => classificationOutputSchema.parse(v),
+          })
+        : await callOpenAIStructured({
+            model: activeModel,
+            systemInstruction: `${sysPrompt}\n\nReturn strict JSON matching this schema:\n${JSON.stringify(CLASSIFICATION_JSON_SCHEMA)}`,
+            userPrompt,
+            validate: (v) => classificationOutputSchema.parse(v),
+          });
+    const outTok = estimateTokens(res.rawOutput);
+    const enriched = enrichClassificationOutput(contact, res.parsed);
+
+    return {
+      data: enriched,
+      meta: buildSuccessMeta({
+        provider,
+        usedModel: res.usedModel,
+        promptId: promptDef.id,
+        promptVersion: promptDef.version,
+        start,
+        inTokEst: inTok,
+        outTokEst: outTok,
+        usage: res.usage,
+        inputHash,
+      }),
+    };
+  } catch (err) {
+    if (options?.strictNoFallback) {
+      throw err instanceof Error ? err : new Error(String(err));
+    }
+    const fallback = enrichClassificationOutput(contact, classifyWithRulesBaseline(contact));
+    return {
+      data: fallback,
+      meta: buildFallbackMeta({
+        promptId: promptDef.id,
+        promptVersion: promptDef.version,
+        start,
+        inTokEst: inTok,
+        inputHash,
+        errorMessage: err instanceof Error ? err.message : 'AI classification failed',
+      }),
+    };
+  }
+}
+
+export async function runMessageGeneration(params: {
+  contact: ContactRecord;
+  score: OpportunityScoreRecord | null;
+  prefs: Pick<
+    UserPreferencesRecord,
+    'founder_name' | 'company_name' | 'founder_bio' | 'signature_line' | 'ai_provider' | 'gemini_model' | 'openai_model'
+  >;
+  language: 'en' | 'hinglish';
+  customContext?: string;
+  preferredStrategy?: MessageStrategy;
+  previousOutbound?: ConversationMessageRecord[];
+  strictNoFallback?: boolean;
+}): Promise<AIResult<MessageGenerationOutput>> {
+  const start = Date.now();
+  const promptDef = PROMPT_REGISTRY['message-generation'];
+  const serialized = JSON.stringify({
+    contact: JSON.parse(serializeVerifiedContact(params.contact)),
+    opportunity_assessment: params.score
+      ? {
+          recommended_product: params.score.recommended_product,
+          recommended_motion: params.score.recommended_motion,
+          outreach_priority: params.score.outreach_priority,
+          opportunity_explanation: params.score.opportunity_explanation,
+        }
+      : null,
+    founder_context: {
+      name: params.prefs.founder_name,
+      company: params.prefs.company_name,
+      bio: params.prefs.founder_bio,
+      signature: params.prefs.signature_line,
+    },
+    previous_outbound_messages: (params.previousOutbound || []).map((m) => m.body).slice(-3),
+    preferred_strategy: params.preferredStrategy || null,
+    language: params.language,
+    additional_user_instruction: params.customContext || null,
+  });
+  const inputHash = sha256Short(serialized);
+  const { provider, model } = resolveProvider(params.prefs.ai_provider);
+  const activeModel =
+    provider === 'gemini'
+      ? params.prefs.gemini_model || model
+      : provider === 'openai'
+        ? params.prefs.openai_model || model
+        : model;
+
+  if (provider === 'rules_baseline') {
+    if (params.strictNoFallback) {
+      throw new Error('Strict AI mode enabled, but no Gemini or OpenAI API key is active.');
+    }
+    const data = enrichMessageOutput(
+      params.contact,
+      params.score,
+      generateMessageWithRulesBaseline(
+        params.contact,
+        params.score,
+        params.prefs,
+        params.language,
+        params.preferredStrategy,
+      ),
+    );
+    return {
+      data,
+      meta: buildFallbackMeta({
+        promptId: promptDef.id,
+        promptVersion: promptDef.version,
+        start,
+        inTokEst: 0,
+        inputHash,
+        errorMessage: null,
+      }),
+    };
+  }
+
+  const userPrompt = `Draft 3 distinct LinkedIn outreach strategies (relationship_first, business_opportunity, direct_collaboration) plus supporting_evidence, potential_objection, and suggested_next_step. ${
+    params.preferredStrategy ? `Prefer and select "${params.preferredStrategy}".` : 'Select the best one.'
+  } Never repeat previous_outbound_messages. Language: ${
+    params.language === 'hinglish' ? 'Natural professional Hindi-English (Hinglish)' : 'Crisp professional English'
+  }.\n\nCONTEXT:\n${serialized}`;
+  const inTok = estimateTokens(promptDef.systemPrompt + userPrompt);
+
+  try {
+    const res =
+      provider === 'gemini'
+        ? await callGeminiStructured({
+            model: activeModel,
+            systemInstruction: promptDef.systemPrompt,
+            userPrompt,
+            jsonSchema: MESSAGE_GENERATION_JSON_SCHEMA,
+            validate: (v) => messageGenerationOutputSchema.parse(v),
+          })
+        : await callOpenAIStructured({
+            model: activeModel,
+            systemInstruction: `${promptDef.systemPrompt}\n\nReturn strict JSON matching this schema:\n${JSON.stringify(MESSAGE_GENERATION_JSON_SCHEMA)}`,
+            userPrompt,
+            validate: (v) => messageGenerationOutputSchema.parse(v),
+          });
+    const outTok = estimateTokens(res.rawOutput);
+    const enriched = enrichMessageOutput(params.contact, params.score, res.parsed);
+
+    return {
+      data: enriched,
+      meta: buildSuccessMeta({
+        provider,
+        usedModel: res.usedModel,
+        promptId: promptDef.id,
+        promptVersion: promptDef.version,
+        start,
+        inTokEst: inTok,
+        outTokEst: outTok,
+        usage: res.usage,
+        inputHash,
+      }),
+    };
+  } catch (err) {
+    if (params.strictNoFallback) {
+      throw err instanceof Error ? err : new Error(String(err));
+    }
+    const fallback = enrichMessageOutput(
+      params.contact,
+      params.score,
+      generateMessageWithRulesBaseline(
+        params.contact,
+        params.score,
+        params.prefs,
+        params.language,
+        params.preferredStrategy,
+      ),
+    );
+    return {
+      data: fallback,
+      meta: buildFallbackMeta({
+        promptId: promptDef.id,
+        promptVersion: promptDef.version,
+        start,
+        inTokEst: inTok,
+        inputHash,
+        errorMessage: err instanceof Error ? err.message : 'Message generation failed',
+      }),
+    };
+  }
+}
+
+export async function runConversationAnalysis(params: {
+  contact: ContactRecord;
+  history: ConversationMessageRecord[];
+  latestInbound: string;
+  prefs: Pick<UserPreferencesRecord, 'ai_provider' | 'gemini_model' | 'openai_model' | 'founder_name' | 'company_name'>;
+  strictNoFallback?: boolean;
+}): Promise<AIResult<ConversationAnalysisOutput>> {
+  const start = Date.now();
+  const promptDef = PROMPT_REGISTRY['conversation-analysis'];
+  const serialized = JSON.stringify({
+    contact: {
+      full_name: params.contact.full_name,
+      current_designation: params.contact.current_designation,
+      company_name: params.contact.company_name,
+      current_stage: params.contact.workflow_status,
+      business_category: params.contact.business_category,
+      is_investor: params.contact.is_investor,
+    },
+    conversation_history: params.history.map((m) => ({
+      direction: m.direction,
+      body: m.body,
+      sent_at: m.sent_at,
+    })),
+    latest_inbound_message: params.latestInbound,
+    founder_company: params.prefs.company_name,
+  });
+  const inputHash = sha256Short(serialized);
+  const { provider, model } = resolveProvider(params.prefs.ai_provider);
+  const activeModel =
+    provider === 'gemini'
+      ? params.prefs.gemini_model || model
+      : provider === 'openai'
+        ? params.prefs.openai_model || model
+        : model;
+
+  if (provider === 'rules_baseline') {
+    if (params.strictNoFallback) {
+      throw new Error('Strict AI mode enabled, but no Gemini or OpenAI API key is active.');
+    }
+    const data = enrichConversationOutput(
+      params.latestInbound,
+      analyzeConversationWithRulesBaseline(params.contact, params.history, params.latestInbound),
+    );
+    return {
+      data,
+      meta: buildFallbackMeta({
+        promptId: promptDef.id,
+        promptVersion: promptDef.version,
+        start,
+        inTokEst: 0,
+        inputHash,
+        errorMessage: null,
+      }),
+    };
+  }
+
+  const userPrompt = `Analyze the FULL multi-turn LinkedIn conversation and the latest reply. Never classify polite acknowledgements as genuine buying intent.\n\nDATA:\n${serialized}`;
+  const inTok = estimateTokens(promptDef.systemPrompt + userPrompt);
+
+  try {
+    const res =
+      provider === 'gemini'
+        ? await callGeminiStructured({
+            model: activeModel,
+            systemInstruction: promptDef.systemPrompt,
+            userPrompt,
+            jsonSchema: CONVERSATION_ANALYSIS_JSON_SCHEMA,
+            validate: (v) => conversationAnalysisOutputSchema.parse(v),
+          })
+        : await callOpenAIStructured({
+            model: activeModel,
+            systemInstruction: `${promptDef.systemPrompt}\n\nReturn strict JSON matching this schema:\n${JSON.stringify(CONVERSATION_ANALYSIS_JSON_SCHEMA)}`,
+            userPrompt,
+            validate: (v) => conversationAnalysisOutputSchema.parse(v),
+          });
+    const outTok = estimateTokens(res.rawOutput);
+    const enriched = enrichConversationOutput(params.latestInbound, res.parsed);
+
+    return {
+      data: enriched,
+      meta: buildSuccessMeta({
+        provider,
+        usedModel: res.usedModel,
+        promptId: promptDef.id,
+        promptVersion: promptDef.version,
+        start,
+        inTokEst: inTok,
+        outTokEst: outTok,
+        usage: res.usage,
+        inputHash,
+      }),
+    };
+  } catch (err) {
+    if (params.strictNoFallback) {
+      throw err instanceof Error ? err : new Error(String(err));
+    }
+    const fallback = enrichConversationOutput(
+      params.latestInbound,
+      analyzeConversationWithRulesBaseline(params.contact, params.history, params.latestInbound),
+    );
+    return {
+      data: fallback,
+      meta: buildFallbackMeta({
+        promptId: promptDef.id,
+        promptVersion: promptDef.version,
+        start,
+        inTokEst: inTok,
+        inputHash,
+        errorMessage: err instanceof Error ? err.message : 'Conversation analysis failed',
+      }),
+    };
+  }
+}
+
+export async function runTargetAccountDiscovery(params: {
+  product: ProductOpportunityName;
+  industry: string;
+  geography: string;
+  businessType: string;
+  desiredDesignation: string;
+  prefs?: Pick<UserPreferencesRecord, 'ai_provider' | 'gemini_model' | 'openai_model'>;
+}): Promise<AIResult<TargetAccountDiscoveryOutput>> {
+  const start = Date.now();
+  const promptDef = PROMPT_REGISTRY['target-discovery'];
+  const serialized = JSON.stringify({
+    product: params.product,
+    industry: params.industry,
+    geography: params.geography,
+    business_type: params.businessType,
+    desired_decision_maker_designation: params.desiredDesignation,
+  });
+  const inputHash = sha256Short(serialized);
+  const { provider, model } = resolveProvider(params.prefs?.ai_provider);
+
+  if (provider !== 'gemini') {
+    throw new Error(
+      'Automated target account discovery requires GEMINI_API_KEY for grounded public web research. You can still add target accounts manually below.',
+    );
+  }
+
+  const activeModel = params.prefs?.gemini_model || model;
+  const userPrompt = `Research up to 6 real, publicly verifiable target organizations matching:\n- Product Focus: ${params.product}\n- Industry: ${params.industry}\n- Geography: ${params.geography}\n- Business Type: ${params.businessType}\n- Desired Decision-Maker Role: ${params.desiredDesignation}\n\nSTRICT RULES:\n- Use only public directories, official websites, or verified public search results.\n- NEVER include LinkedIn scraping data or fabricate emails/URLs.\n- Clearly mark target_roles verification_status as "unverified" unless a primary public source directly confirms the person holds that title.\n- Keep sourced_summary, inferred_fit_note, and unverified_gaps distinct.`;
+  const inTok = estimateTokens(promptDef.systemPrompt + userPrompt);
+
+  const res = await callGeminiStructured({
+    model: activeModel,
+    systemInstruction: promptDef.systemPrompt,
+    userPrompt,
+    jsonSchema: TARGET_ACCOUNT_DISCOVERY_JSON_SCHEMA,
+    validate: (v) => targetAccountDiscoveryOutputSchema.parse(v),
+    useGoogleSearch: true,
+  });
+  const outTok = estimateTokens(res.rawOutput);
+
+  return {
+    data: res.parsed,
+    meta: buildSuccessMeta({
+      provider: 'gemini',
+      usedModel: res.usedModel,
+      promptId: promptDef.id,
+      promptVersion: promptDef.version,
+      start,
+      inTokEst: inTok,
+      outTokEst: outTok,
+      usage: res.usage,
+      inputHash,
+    }),
+  };
+}

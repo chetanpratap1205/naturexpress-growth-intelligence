@@ -1,0 +1,164 @@
+import type {
+  ContactRecord,
+  ConversationMessageRecord,
+  MessageQualityGateResult,
+  OpportunityScoreRecord,
+} from '@/lib/db/types';
+import { clampScore, tokenSimilarity, wordCount } from '@/lib/utils';
+
+const FLATTERY_CLICHES = [
+  'hope this finds you well',
+  'i hope this email finds you',
+  'truly impressed',
+  'stellar journey',
+  'inspiring journey',
+  'game-changer',
+  'game changer',
+  'revolutionary',
+  'synergy',
+  'unlock massive',
+  'skyrocket',
+  '10x your',
+  'cutting-edge',
+  'world-class',
+  'best-in-class',
+];
+
+const UNSUPPORTED_CLAIM_PATTERNS = [
+  { pattern: /\b(loved|enjoyed|saw)\s+your\s+(recent\s+)?(post|article|interview|podcast|talk)\b/i, label: 'References an unverified post/article/talk' },
+  { pattern: /\bmutual\s+(friend|connection|colleague)\b/i, label: 'Claims an unverified mutual connection' },
+  { pattern: /\bwe\s+both\s+(attended|went\s+to|worked\s+at)\b/i, label: 'Claims an unverified shared background' },
+  { pattern: /\bcongrats\s+on\s+(your\s+)?(recent\s+)?(funding|raise|round|award|promotion)\b/i, label: 'Claims an unverified funding/award/promotion event' },
+  { pattern: /\bi\s+(heard|noticed)\s+you('re|\s+are)\s+(looking\s+for|hiring|expanding\s+to\s+europe)\b/i, label: 'Claims an unverified buying/expansion signal' },
+];
+
+export function evaluateMessageQuality(params: {
+  message: string;
+  contact: ContactRecord;
+  score: OpportunityScoreRecord | null;
+  motion: string;
+  previousOutbound: ConversationMessageRecord[];
+  conversationalObjective?: string;
+}): MessageQualityGateResult {
+  const text = params.message.trim();
+  const lower = text.toLowerCase();
+  const issues: string[] = [];
+  const warnings: string[] = [];
+  const wc = wordCount(text);
+
+  // 1. Contact eligibility guard
+  const contactEligible =
+    params.contact.workflow_status !== 'NOT_INTERESTED' &&
+    params.score?.recommended_motion !== 'skip';
+  if (params.contact.workflow_status === 'NOT_INTERESTED') {
+    issues.push('Contact is marked NOT_INTERESTED — do not send unsolicited follow-up.');
+  } else if (params.score?.recommended_motion === 'skip') {
+    warnings.push('AI/triage recommended skipping outreach (low relevance or insufficient info).');
+  }
+
+  // 2. Flattery & cliché filter
+  const clicheHits = FLATTERY_CLICHES.filter((c) => lower.includes(c));
+  const noFlattery = clicheHits.length === 0;
+  if (!noFlattery) {
+    issues.push(`Contains generic/flattery phrasing: ${clicheHits.map((c) => `"${c}"`).join(', ')}`);
+  }
+
+  // 3. Unsupported claim detection (check against supplied notes/background!)
+  const verifiedContext = [
+    params.contact.existing_conversation_notes,
+    params.contact.relationship_context,
+    params.contact.professional_background,
+    params.contact.relevant_experience,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  let noUnsupported = true;
+  for (const rule of UNSUPPORTED_CLAIM_PATTERNS) {
+    if (rule.pattern.test(text)) {
+      const m = text.match(rule.pattern)?.[0].toLowerCase() || '';
+      const keyWord = m.split(/\s+/).pop() || '';
+      if (!verifiedContext.includes(keyWord)) {
+        noUnsupported = false;
+        issues.push(`${rule.label} (not found in verified notes/background).`);
+      }
+    }
+  }
+
+  // 4. Brevity check
+  const brevityOk = wc >= 15 && wc <= 145;
+  if (wc < 15) {
+    issues.push(`Message too short (${wc} words) to establish clear context.`);
+  } else if (wc > 145) {
+    warnings.push(`Message is long (${wc} words). LinkedIn founder notes perform best under 115 words.`);
+  }
+
+  // 5. Clear conversational objective
+  const hasQuestionOrAsk =
+    text.includes('?') ||
+    /\b(open to|worth a|happy to share|would you|let me know|shall i|can i)\b/i.test(text);
+  const hasClearObjective = hasQuestionOrAsk;
+  if (!hasClearObjective) {
+    issues.push('Missing a single clear, low-pressure question or conversational objective.');
+  }
+
+  // 6. Investor vs customer motion consistency
+  let motionConsistent = true;
+  if (params.motion === 'investment' || params.contact.is_investor) {
+    if (/\b(book a demo|free trial|pricing plan|per month|subscription cost|buy our software)\b/i.test(text)) {
+      motionConsistent = false;
+      issues.push('Investor message sounds like a customer sales pitch (demo/trial/pricing language).');
+    }
+  } else if (params.motion === 'sales') {
+    if (/\b(cheque size|check size|pitch deck|raising our|seed round|investment thesis|valuation)\b/i.test(text)) {
+      motionConsistent = false;
+      issues.push('Customer sales message contains investor fundraising language.');
+    }
+  }
+
+  // 7. Repetition guard vs previous outbound messages
+  let notRepetitive = true;
+  for (const prev of params.previousOutbound) {
+    const sim = tokenSimilarity(text, prev.body);
+    if (sim >= 0.65) {
+      notRepetitive = false;
+      issues.push(`Too similar (${Math.round(sim * 100)}% overlap) to a previous outbound message in this thread.`);
+      break;
+    }
+  }
+
+  const checks = {
+    no_flattery_cliches: noFlattery,
+    no_unsupported_claims: noUnsupported,
+    brevity_ok: brevityOk,
+    has_clear_objective: hasClearObjective,
+    motion_consistent: motionConsistent,
+    not_repetitive: notRepetitive,
+    contact_eligible: contactEligible,
+  };
+
+  let score = 100;
+  score -= issues.length * 22;
+  score -= warnings.length * 8;
+  score = clampScore(score);
+
+  const passed =
+    noFlattery &&
+    noUnsupported &&
+    hasClearObjective &&
+    motionConsistent &&
+    notRepetitive &&
+    params.contact.workflow_status !== 'NOT_INTERESTED' &&
+    wc >= 15;
+
+  return {
+    passed,
+    score,
+    should_send: passed && contactEligible,
+    issues,
+    warnings,
+    checks,
+    word_count: wc,
+  };
+}
