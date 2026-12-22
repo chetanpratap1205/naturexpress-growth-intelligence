@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { runTargetAccountDiscovery } from '@/lib/ai/engine';
 import { getOrCreateLocalPreferences, readLocalStore, writeLocalStore } from '@/lib/db/local-adapter';
+import { fetchAllRows } from '@/lib/db/supabase-pagination';
 import { sbGetOrCreatePreferences } from '@/lib/db/supabase-service';
 import type { ContactRecord, ProductOpportunityName, TargetAccountRecord } from '@/lib/db/types';
 import { newId, normalizeCompanyName, nowIso } from '@/lib/utils';
@@ -135,12 +136,14 @@ export async function discoverAndSaveTargetAccounts(params: {
   }));
 
   if (params.supabase) {
-    const { data: contactsData } = await params.supabase
-      .from('contacts')
-      .select('*')
-      .eq('user_id', params.userId)
-      .is('archived_at', null);
-    const contacts = (contactsData || []) as ContactRecord[];
+    const { data: contacts } = await fetchAllRows<ContactRecord>(() =>
+      params.supabase!
+        .from('contacts')
+        .select('*')
+        .eq('user_id', params.userId)
+        .is('archived_at', null)
+        .order('id', { ascending: true }),
+    );
     const matched = records.map((r) => matchAccountAgainstContacts(r, contacts));
 
     const { error } = await params.supabase

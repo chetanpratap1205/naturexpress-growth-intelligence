@@ -240,17 +240,29 @@ export function getFounderCommandCentre(userId: string) {
   const productStats = ['Doctor Diary', 'TaxoBrain', 'EUDR Compliance', 'Investment & Strategic Partnerships'].map(
     (name) => {
       const cohort = enriched.filter((c) => c.latest_score?.recommended_product === name);
+      const researched = cohort.filter((c) => Boolean(c.last_researched_at)).length;
       const sent = cohort.filter((c) =>
         ['MANUALLY_SENT', 'REPLIED', 'QUALIFIED', 'CONVERTED'].includes(c.workflow_status),
       ).length;
+      const replies = cohort.filter((c) =>
+        ['REPLIED', 'QUALIFIED', 'CONVERTED'].includes(c.workflow_status),
+      ).length;
       const qualified = cohort.filter((c) => ['QUALIFIED', 'CONVERTED'].includes(c.workflow_status)).length;
-      const converted = cohort.filter((c) => c.workflow_status === 'CONVERTED').length;
+      const meetings = cohort.filter((c) => c.meeting_scheduled).length;
+      const converted = cohort.filter((c) => c.workflow_status === 'CONVERTED' && !c.is_investor).length;
+      const revenueInr = cohort
+        .filter((c) => c.workflow_status === 'CONVERTED' && !c.is_investor)
+        .reduce((sum, c) => sum + Number(c.deal_value_inr || 0), 0);
       return {
         product: name,
         prospects: cohort.length,
+        researched,
         sent,
+        replies,
         qualified,
+        meetings,
         converted,
+        revenue_inr: Math.round(revenueInr),
         conversion_rate_pct: sent > 0 ? Math.round((converted / sent) * 100) : 0,
       };
     },

@@ -44,7 +44,8 @@ export type JobType =
   | 'analyze_conversation'
   | 'scan_duplicates'
   | 'refresh_score'
-  | 'daily_priority_refresh';
+  | 'daily_priority_refresh'
+  | 'research_contact';
 
 export type JobStatus =
   | 'PENDING'
@@ -139,6 +140,7 @@ export interface ContactRecord {
   verified_facts?: Record<string, string | null>;
   inferred_facts?: Record<string, string | string[] | null>;
   last_analyzed_at?: string | null;
+  last_researched_at?: string | null;
   ready_for_review_at?: string | null;
   data_source: DataSource;
   field_provenance: Record<string, FieldProvenanceValue>;
@@ -251,6 +253,8 @@ export interface OutreachDraftRecord {
   ai_provider: string;
   ai_model: string;
   prompt_version: string;
+  campaign_id?: string | null;
+  campaign_label?: string | null;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -383,6 +387,7 @@ export interface ProcessingJobRecord {
   payload: Record<string, unknown>;
   result_summary: Record<string, unknown> | null;
   batch_id: string | null;
+  campaign_id?: string | null;
   ai_provider: string | null;
   ai_model: string | null;
   tokens_used: number | null;
@@ -490,6 +495,82 @@ export interface EnrichedContact extends ContactRecord {
   investor_profile: InvestorProfileRecord | null;
   pending_follow_ups: FollowUpRecord[];
   conversation_count: number;
+  latest_research?: ContactResearchRecord | null;
+}
+
+export interface ResearchFinding {
+  claim: string;
+  source_url: string | null;
+  source_type: 'company_website' | 'public_directory' | 'news' | 'authorized_api' | 'user_supplied' | 'google_search_grounded';
+  verification_status: 'sourced' | 'unverified';
+  confidence: ConfidenceLevel;
+  evidence: string;
+}
+
+export interface ContactResearchRecord {
+  id: string;
+  user_id: string;
+  contact_id: string;
+  source_mode: 'gemini_google_search' | 'user_supplied' | 'company_website' | 'authorized_api';
+  company_summary: string | null;
+  industry: string | null;
+  business_model: string | null;
+  location: string | null;
+  current_role_note: string | null;
+  decision_maker_signal: string | null;
+  naturexpress_relevance: string | null;
+  recent_developments: string[];
+  recommended_angle: string | null;
+  findings: ResearchFinding[];
+  missing_information: string[];
+  insufficient_info: boolean;
+  confidence_level: ConfidenceLevel;
+  ai_provider: string | null;
+  ai_model: string | null;
+  prompt_version: string | null;
+  researched_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type CampaignStatus = 'DRAFT' | 'ACTIVE' | 'PAUSED' | 'COMPLETED';
+
+export interface CampaignRecord {
+  id: string;
+  user_id: string;
+  name: string;
+  product_focus: ProductOpportunityName;
+  target_audience: string | null;
+  location: string | null;
+  min_score_threshold: number;
+  daily_research_limit: number;
+  daily_draft_limit: number;
+  status: CampaignStatus;
+  selected_contact_ids: string[];
+  started_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CampaignFunnelMetrics {
+  selected_contacts: number;
+  contacts_researched: number;
+  opportunities_identified: number;
+  drafts_prepared: number;
+  messages_approved: number;
+  messages_manually_sent: number;
+  replies: number;
+  positive_replies: number;
+  negative_replies: number;
+  meetings: number;
+  converted: number;
+  revenue_inr: number;
+  investment_conversations: number;
+  reply_rate_pct: number;
+  meeting_rate_pct: number;
+  conversion_rate_pct: number;
+  sample_size_warning: string | null;
 }
 
 export interface DashboardMetrics {

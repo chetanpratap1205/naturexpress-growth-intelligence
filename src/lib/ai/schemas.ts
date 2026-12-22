@@ -197,6 +197,44 @@ export const targetAccountDiscoveryOutputSchema = z.object({
 
 export type TargetAccountDiscoveryOutput = z.infer<typeof targetAccountDiscoveryOutputSchema>;
 
+export const RESEARCH_SOURCE_TYPES = [
+  'company_website',
+  'public_directory',
+  'news',
+  'authorized_api',
+  'user_supplied',
+  'google_search_grounded',
+] as const;
+
+export const contactResearchOutputSchema = z.object({
+  company_summary: z.string().max(600).nullable(),
+  industry: z.string().max(120).nullable(),
+  business_model: z.string().max(400).nullable(),
+  location: z.string().max(160).nullable(),
+  current_role_note: z.string().max(400).nullable(),
+  decision_maker_signal: z.string().max(400).nullable(),
+  naturexpress_relevance: z.string().max(600).nullable(),
+  recent_developments: z.array(z.string().max(260)).max(6),
+  recommended_angle: z.string().max(400).nullable(),
+  findings: z
+    .array(
+      z.object({
+        claim: z.string().min(5).max(360),
+        source_url: z.string().max(500).nullable(),
+        source_type: z.enum(RESEARCH_SOURCE_TYPES),
+        verification_status: z.enum(['sourced', 'unverified']),
+        confidence: z.enum(CONFIDENCE_LEVELS),
+        evidence: z.string().max(400),
+      }),
+    )
+    .max(10),
+  missing_information: z.array(z.string().max(220)).max(8),
+  insufficient_info: z.boolean(),
+  confidence_level: z.enum(CONFIDENCE_LEVELS),
+});
+
+export type ContactResearchOutput = z.infer<typeof contactResearchOutputSchema>;
+
 export const CLASSIFICATION_JSON_SCHEMA = {
   type: 'object',
   properties: {
@@ -484,4 +522,59 @@ export const TARGET_ACCOUNT_DISCOVERY_JSON_SCHEMA = {
     },
   },
   required: ['accounts'],
+};
+
+export const CONTACT_RESEARCH_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    company_summary: { type: ['string', 'null'] },
+    industry: { type: ['string', 'null'] },
+    business_model: { type: ['string', 'null'] },
+    location: { type: ['string', 'null'] },
+    current_role_note: { type: ['string', 'null'] },
+    decision_maker_signal: { type: ['string', 'null'] },
+    naturexpress_relevance: { type: ['string', 'null'] },
+    recent_developments: { type: 'array', items: { type: 'string' } },
+    recommended_angle: { type: ['string', 'null'] },
+    findings: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          claim: { type: 'string' },
+          source_url: { type: ['string', 'null'] },
+          source_type: { type: 'string', enum: [...RESEARCH_SOURCE_TYPES] },
+          verification_status: { type: 'string', enum: ['sourced', 'unverified'] },
+          confidence: { type: 'string', enum: [...CONFIDENCE_LEVELS] },
+          evidence: { type: 'string' },
+        },
+        required: [
+          'claim',
+          'source_url',
+          'source_type',
+          'verification_status',
+          'confidence',
+          'evidence',
+        ],
+      },
+    },
+    missing_information: { type: 'array', items: { type: 'string' } },
+    insufficient_info: { type: 'boolean' },
+    confidence_level: { type: 'string', enum: [...CONFIDENCE_LEVELS] },
+  },
+  required: [
+    'company_summary',
+    'industry',
+    'business_model',
+    'location',
+    'current_role_note',
+    'decision_maker_signal',
+    'naturexpress_relevance',
+    'recent_developments',
+    'recommended_angle',
+    'findings',
+    'missing_information',
+    'insufficient_info',
+    'confidence_level',
+  ],
 };

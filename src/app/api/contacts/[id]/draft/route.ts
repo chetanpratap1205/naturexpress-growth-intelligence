@@ -9,7 +9,7 @@ import { createSupabaseServerClient, isSupabaseConfigured } from '@/lib/db/supab
 import { sbGenerateDraft, sbLogActivity } from '@/lib/db/supabase-service';
 import type { ContactRecord, ConversationMessageRecord, OpportunityScoreRecord, OutreachDraftRecord } from '@/lib/db/types';
 import { checkRateLimit } from '@/lib/rate-limit';
-import { nowIso } from '@/lib/utils';
+import { newId, nowIso } from '@/lib/utils';
 
 const generateSchema = z.object({
   language: z.enum(['en', 'hinglish']).optional(),
@@ -22,6 +22,9 @@ const patchDraftSchema = z.object({
   recommended_message: z.string().min(5).max(1600).optional(),
   approval_status: z.enum(['DRAFT', 'APPROVED', 'EDITED', 'REJECTED', 'MANUALLY_SENT']).optional(),
   override_quality_gate: z.boolean().optional(),
+  schedule_follow_up_days: z.number().int().min(1).max(90).nullable().optional(),
+  campaign_id: z.string().nullable().optional(),
+  campaign_label: z.string().max(120).nullable().optional(),
 });
 
 export async function POST(
@@ -92,9 +95,17 @@ export async function PATCH(
       }
 
       const draftPatch: Record<string, unknown> = { recommended_message: candidateText };
+      if (body.campaign_id) draftPatch.campaign_id = body.campaign_id;
+      if (body.campaign_label) draftPatch.campaign_label = body.campaign_label;
       if (!body.approval_status && body.recommended_message !== undefined) draftPatch.approval_status = qg.passed ? 'EDITED' : 'REJECTED';
+      let followUpCreated: { id: string; due_date: string } | null = null;
       if (body.approval_status) {
         draftPatch.approval_status = body.approval_status;
+        if (body.approval_status === 'REJECTED') {
+          if (['MESSAGE_READY', 'APPROVED'].includes(contact.workflow_status)) {
+            await supabase.from('contacts').update({ workflow_status: 'ANALYZED' }).eq('user_id', session.userId).eq('id', id);
+          }
+        }
         if (body.approval_status === 'APPROVED') {
           draftPatch.approved_at = ts;
           if (['NEW', 'ANALYZED', 'MESSAGE_READY'].includes(contact.workflow_status)) {
@@ -126,11 +137,28 @@ export async function PATCH(
             });
             await supabase.from('conversations').update({ last_message_at: ts }).eq('user_id', session.userId).eq('id', conv.id);
           }
+          if (typeof body.schedule_follow_up_days === 'number' && body.schedule_follow_up_days >= 1) {
+            const dueDate = new Date(Date.now() + body.schedule_follow_up_days * 86_400_000).toISOString().slice(0, 10);
+            const title = `Follow up: ${contact.full_name}`;
+            const { data: dupFu } = await supabase.from('follow_ups').select('id').eq('user_id', session.userId).eq('contact_id', id).eq('due_date', dueDate).eq('status', 'PENDING').maybeSingle();
+            if (!dupFu) {
+              const { data: newFu } = await supabase.from('follow_ups').insert({
+                user_id: session.userId,
+                contact_id: id,
+                title,
+                notes: body.campaign_label ? `Campaign: ${body.campaign_label}` : 'Scheduled automatically after manual LinkedIn send.',
+                due_date: dueDate,
+                priority: 'Medium',
+                status: 'PENDING',
+              }).select('id, due_date').single();
+              if (newFu) followUpCreated = newFu as { id: string; due_date: string };
+            }
+          }
         }
       }
       const { data: updatedDraft } = await supabase.from('outreach_drafts').update(draftPatch).eq('user_id', session.userId).eq('id', draft.id).select('*').single();
-      await sbLogActivity(supabase, session.userId, { contact_id: id, activity_type: body.approval_status === 'MANUALLY_SENT' ? 'message_manually_sent' : body.approval_status === 'APPROVED' ? 'message_approved' : 'draft_updated', description: `Draft updated for ${contact.full_name} (${body.approval_status || 'edited'}).` });
-      return NextResponse.json({ draft: { ...updatedDraft, quality_gate: qg }, contact, quality_gate: qg });
+      await sbLogActivity(supabase, session.userId, { contact_id: id, activity_type: body.approval_status === 'MANUALLY_SENT' ? 'message_manually_sent' : body.approval_status === 'APPROVED' ? 'message_approved' : body.approval_status === 'REJECTED' ? 'draft_rejected' : 'draft_updated', description: `Draft updated for ${contact.full_name} (${body.approval_status || 'edited'}).` });
+      return NextResponse.json({ draft: { ...updatedDraft, quality_gate: qg }, contact, quality_gate: qg, follow_up: followUpCreated });
     }
 
     // Local workspace fallback
@@ -156,15 +184,104 @@ export async function PATCH(
       return NextResponse.json({ error: 'Message quality gate blocked approval.', quality_gate: qg }, { status: 422 });
     }
     draft.recommended_message = candidateText;
+    if (body.campaign_id) draft.campaign_id = body.campaign_id;
+    if (body.campaign_label) draft.campaign_label = body.campaign_label;
+    if (!body.approval_status && body.recommended_message !== undefined) {
+      draft.approval_status = qg.passed ? 'EDITED' : 'REJECTED';
+    }
+    let followUpCreated: { id: string; due_date: string } | null = null;
     if (body.approval_status) {
       draft.approval_status = body.approval_status;
-      if (body.approval_status === 'APPROVED') { draft.approved_at = ts; if (['NEW', 'ANALYZED', 'MESSAGE_READY'].includes(contact.workflow_status)) contact.workflow_status = 'APPROVED'; }
-      if (body.approval_status === 'MANUALLY_SENT') { draft.manually_sent_at = ts; contact.workflow_status = 'MANUALLY_SENT'; contact.last_interaction_date = ts.slice(0, 10); }
+      if (body.approval_status === 'REJECTED') {
+        if (['MESSAGE_READY', 'APPROVED'].includes(contact.workflow_status)) {
+          contact.workflow_status = 'ANALYZED';
+        }
+      }
+      if (body.approval_status === 'APPROVED') {
+        draft.approved_at = ts;
+        if (['NEW', 'ANALYZED', 'MESSAGE_READY'].includes(contact.workflow_status)) {
+          contact.workflow_status = 'APPROVED';
+        }
+      }
+      if (body.approval_status === 'MANUALLY_SENT') {
+        draft.manually_sent_at = ts;
+        contact.workflow_status = 'MANUALLY_SENT';
+        contact.last_interaction_date = ts.slice(0, 10);
+        let conv = state.conversations.find((cv) => cv.user_id === session.userId && cv.contact_id === id);
+        if (!conv) {
+          conv = {
+            id: newId(),
+            user_id: session.userId,
+            contact_id: id,
+            subject: `LinkedIn thread with ${contact.full_name}`,
+            channel: 'linkedin_manual',
+            intent_type: null,
+            interest_level: null,
+            objections: [],
+            latest_summary: null,
+            recommended_next_action: null,
+            recommended_reply: null,
+            recommended_stage: null,
+            last_message_at: ts,
+            created_at: ts,
+            updated_at: ts,
+          };
+          state.conversations.push(conv);
+        } else {
+          conv.last_message_at = ts;
+          conv.updated_at = ts;
+        }
+        state.conversation_messages.push({
+          id: newId(),
+          user_id: session.userId,
+          conversation_id: conv.id,
+          contact_id: id,
+          direction: 'outbound',
+          body: candidateText,
+          sent_at: ts,
+          ai_analysis: null,
+          created_at: ts,
+        });
+        if (typeof body.schedule_follow_up_days === 'number' && body.schedule_follow_up_days >= 1) {
+          const dueDate = new Date(Date.now() + body.schedule_follow_up_days * 86_400_000).toISOString().slice(0, 10);
+          const dupFu = state.follow_ups.find(
+            (f) => f.user_id === session.userId && f.contact_id === id && f.status === 'PENDING' && f.due_date === dueDate,
+          );
+          if (!dupFu) {
+            const fuId = newId();
+            state.follow_ups.push({
+              id: fuId,
+              user_id: session.userId,
+              contact_id: id,
+              title: `Follow up: ${contact.full_name}`,
+              notes: body.campaign_label ? `Campaign: ${body.campaign_label}` : 'Scheduled automatically after manual LinkedIn send.',
+              due_date: dueDate,
+              priority: 'Medium',
+              status: 'PENDING',
+              completed_at: null,
+              created_at: ts,
+              updated_at: ts,
+            });
+            followUpCreated = { id: fuId, due_date: dueDate };
+          }
+        }
+      }
     }
     draft.updated_at = ts;
     contact.updated_at = ts;
-    recordActivity(state, session.userId, { contact_id: id, activity_type: 'draft_updated', description: `Draft updated for ${contact.full_name}.` });
+    recordActivity(state, session.userId, {
+      contact_id: id,
+      activity_type:
+        body.approval_status === 'MANUALLY_SENT'
+          ? 'message_manually_sent'
+          : body.approval_status === 'APPROVED'
+            ? 'message_approved'
+            : body.approval_status === 'REJECTED'
+              ? 'draft_rejected'
+              : 'draft_updated',
+      description: `Draft updated for ${contact.full_name} (${body.approval_status || 'edited'}).`,
+    });
     writeLocalStore(state);
-    return NextResponse.json({ draft, contact, quality_gate: qg });
+    return NextResponse.json({ draft, contact, quality_gate: qg, follow_up: followUpCreated });
   });
 }

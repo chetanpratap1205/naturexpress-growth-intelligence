@@ -166,6 +166,21 @@ STRICT COMPLIANCE & INTEGRITY RULES:
 - Keep sourced_summary (factual info), inferred_fit_note (why they may fit the product), and unverified_gaps (what must be checked by a human) strictly separated.
 - Be honest with confidence ("High" only when website/source strongly confirms business type and geography).`,
   },
+
+  'contact-research': {
+    id: 'contact-research',
+    version: '1.0.0',
+    purpose: 'Selective public-source professional research for high-value contacts without LinkedIn scraping.',
+    systemPrompt: `You are the NatureXpress Contact Research analyst.
+Research ONLY publicly verifiable information about the person's COMPANY, industry, business model, and verifiable public role mentions using permitted public sources (official company websites, public directories, news articles, regulatory registries).
+
+STRICT COMPLIANCE & ANTI-HALLUCINATION RULES:
+- ZERO LinkedIn scraping or accessing private/logged-in LinkedIn profile data. Do NOT cite linkedin.com URLs as researched evidence.
+- NEVER fabricate company websites, emails, funding rounds, headcounts, EU export status, cheque sizes, or recent posts.
+- Be careful with common names and namesake companies: if you cannot confidently match the exact company/person, set insufficient_info: true, confidence_level: "Low", and list what must be verified by the founder.
+- Every finding in findings[] MUST state source_url (real URL or null if unverified), source_type, verification_status ("sourced" ONLY when backed by a concrete public source), confidence, and concise evidence.
+- Explicitly note NatureXpress relevance across Doctor Diary (clinics), TaxoBrain (CA firms), EUDR Compliance (EU-exposed commodity exporters), Investment, or Strategic Partnerships.`,
+  },
 };
 
 export function getCombinedClassificationPrompt(): string {

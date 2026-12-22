@@ -4,9 +4,11 @@ import { PRODUCT_CATALOG, WORKFLOW_STATUSES, type WorkflowStatus } from '@/lib/c
 import type {
   AIAnalysisLogRecord,
   AutomationSettingsRecord,
+  CampaignRecord,
   CompanyRecord,
   ContactClassificationRecord,
   ContactRecord,
+  ContactResearchRecord,
   ConversationMessageRecord,
   ConversationRecord,
   DashboardMetrics,
@@ -49,6 +51,8 @@ export interface LocalStoreState {
   processing_jobs: ProcessingJobRecord[];
   automation_settings: AutomationSettingsRecord[];
   target_accounts: TargetAccountRecord[];
+  contact_research: ContactResearchRecord[];
+  campaigns: CampaignRecord[];
 }
 
 function getStorePath(): string {
@@ -94,6 +98,8 @@ function defaultState(): LocalStoreState {
     processing_jobs: [],
     automation_settings: [],
     target_accounts: [],
+    contact_research: [],
+    campaigns: [],
   };
 }
 
@@ -124,6 +130,8 @@ export function readLocalStore(): LocalStoreState {
       processing_jobs: parsed.processing_jobs || [],
       automation_settings: parsed.automation_settings || [],
       target_accounts: parsed.target_accounts || [],
+      contact_research: parsed.contact_research || [],
+      campaigns: parsed.campaigns || [],
     };
   } catch (err) {
     // CRITICAL SAFETY FIX: Never silently return empty state on corruption, which would wipe data on next write.
@@ -244,6 +252,10 @@ export function buildEnrichedContact(
   const conversation_count = state.conversation_messages.filter(
     (m) => m.user_id === userId && m.contact_id === contact.id,
   ).length;
+  const latest_research =
+    state.contact_research
+      .filter((r) => r.user_id === userId && r.contact_id === contact.id)
+      .sort((a, b) => b.researched_at.localeCompare(a.researched_at))[0] || null;
 
   return {
     ...contact,
@@ -253,6 +265,7 @@ export function buildEnrichedContact(
     investor_profile,
     pending_follow_ups,
     conversation_count,
+    latest_research,
   };
 }
 

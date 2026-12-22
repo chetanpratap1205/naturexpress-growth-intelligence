@@ -16,6 +16,8 @@ import {
 import {
   CLASSIFICATION_JSON_SCHEMA,
   classificationOutputSchema,
+  CONTACT_RESEARCH_JSON_SCHEMA,
+  contactResearchOutputSchema,
   CONVERSATION_ANALYSIS_JSON_SCHEMA,
   conversationAnalysisOutputSchema,
   MESSAGE_GENERATION_JSON_SCHEMA,
@@ -23,6 +25,7 @@ import {
   TARGET_ACCOUNT_DISCOVERY_JSON_SCHEMA,
   targetAccountDiscoveryOutputSchema,
   type ClassificationOutput,
+  type ContactResearchOutput,
   type ConversationAnalysisOutput,
   type MessageGenerationOutput,
   type TargetAccountDiscoveryOutput,
@@ -805,4 +808,201 @@ export async function runTargetAccountDiscovery(params: {
       inputHash,
     }),
   };
+}
+
+/**
+ * Selective public-source professional research for a single contact (Step 5).
+ * Uses Gemini Google Search grounding when available; NEVER scrapes LinkedIn.
+ * Strips any accidental linkedin.com source URLs from returned findings.
+ */
+export async function runContactPublicResearch(params: {
+  contact: ContactRecord;
+  productFocus?: string | null;
+  userSuppliedNotes?: string | null;
+  prefs?: Pick<UserPreferencesRecord, 'ai_provider' | 'gemini_model' | 'openai_model'>;
+  strictNoFallback?: boolean;
+}): Promise<AIResult<ContactResearchOutput>> {
+  const start = Date.now();
+  const promptDef = PROMPT_REGISTRY['contact-research'];
+  const serialized = JSON.stringify({
+    full_name: params.contact.full_name,
+    current_designation: params.contact.current_designation,
+    company_name: params.contact.company_name,
+    industry: params.contact.industry,
+    location: params.contact.location,
+    professional_background: params.contact.professional_background,
+    relevant_experience: params.contact.relevant_experience,
+    existing_conversation_notes: params.contact.existing_conversation_notes,
+    user_supplied_research_notes: params.userSuppliedNotes || null,
+    target_product_focus: params.productFocus || null,
+  });
+  const inputHash = sha256Short(serialized);
+  const { provider, model } = resolveProvider(params.prefs?.ai_provider);
+
+  const hasCompanyOrRole = Boolean(
+    params.contact.company_name?.trim() ||
+      params.contact.current_designation?.trim() ||
+      params.userSuppliedNotes?.trim(),
+  );
+
+  // If no identifiable company/role/notes, avoid wasting grounded search tokens
+  if (!hasCompanyOrRole) {
+    return {
+      data: {
+        company_summary: null,
+        industry: params.contact.industry || null,
+        business_model: null,
+        location: params.contact.location || null,
+        current_role_note: null,
+        decision_maker_signal: null,
+        naturexpress_relevance: 'Insufficient data to run public research without risking namesake mismatch.',
+        recent_developments: [],
+        recommended_angle: 'Inspect their LinkedIn profile manually and paste role/company context before drafting.',
+        findings: [],
+        missing_information: [
+          'Current company name',
+          'Current designation / role',
+          'Industry or business focus',
+        ],
+        insufficient_info: true,
+        confidence_level: 'Low',
+      },
+      meta: buildFallbackMeta({
+        promptId: promptDef.id,
+        promptVersion: promptDef.version,
+        start,
+        inTokEst: 0,
+        inputHash,
+        errorMessage: null,
+      }),
+    };
+  }
+
+  if (provider !== 'gemini') {
+    if (params.strictNoFallback) {
+      throw new Error('Selective public contact research requires GEMINI_API_KEY with Google Search grounding.');
+    }
+    const missing: string[] = [];
+    if (!params.contact.company_name?.trim()) missing.push('Company name');
+    if (!params.contact.current_designation?.trim()) missing.push('Current designation');
+    if (!params.contact.industry?.trim()) missing.push('Verified industry');
+    if (!params.contact.location?.trim()) missing.push('Location');
+    missing.push('Verify decision-making authority & active product need on public sources');
+
+    const findings: ContactResearchOutput['findings'] = [];
+    if (params.userSuppliedNotes?.trim()) {
+      findings.push({
+        claim: 'Founder-supplied profile context added for research.',
+        source_url: null,
+        source_type: 'user_supplied',
+        verification_status: 'sourced',
+        confidence: 'Medium',
+        evidence: params.userSuppliedNotes.trim().slice(0, 380),
+      });
+    }
+    if (params.contact.company_name?.trim() || params.contact.current_designation?.trim()) {
+      findings.push({
+        claim: [params.contact.current_designation, params.contact.company_name].filter(Boolean).join(' at '),
+        source_url: null,
+        source_type: 'user_supplied',
+        verification_status: 'unverified',
+        confidence: 'Low',
+        evidence: 'Baseline record only — configure GEMINI_API_KEY for grounded public web research.',
+      });
+    }
+
+    return {
+      data: {
+        company_summary: params.contact.company_name
+          ? `${params.contact.company_name} (not yet verified via public web search — GEMINI_API_KEY inactive)`
+          : null,
+        industry: params.contact.industry || null,
+        business_model: null,
+        location: params.contact.location || null,
+        current_role_note: params.contact.current_designation || null,
+        decision_maker_signal: null,
+        naturexpress_relevance: null,
+        recent_developments: [],
+        recommended_angle: 'Paste verified public bio or company website details before approving outreach.',
+        findings,
+        missing_information: missing,
+        insufficient_info: !params.userSuppliedNotes?.trim(),
+        confidence_level: 'Low',
+      },
+      meta: buildFallbackMeta({
+        promptId: promptDef.id,
+        promptVersion: promptDef.version,
+        start,
+        inTokEst: 0,
+        inputHash,
+        errorMessage: 'GEMINI_API_KEY not active; returned structured baseline without fabricated web claims.',
+      }),
+    };
+  }
+
+  const activeModel = params.prefs?.gemini_model || model;
+  const userPrompt = `Research publicly verifiable professional context for this contact's company and role using Google Search grounding.\nNEVER scrape or cite linkedin.com URLs. If a match is ambiguous, set insufficient_info: true.\n\nCONTACT:\n${serialized}`;
+  const inTok = estimateTokens(promptDef.systemPrompt + userPrompt);
+
+  try {
+    const res = await callGeminiStructured({
+      model: activeModel,
+      systemInstruction: promptDef.systemPrompt,
+      userPrompt,
+      jsonSchema: CONTACT_RESEARCH_JSON_SCHEMA,
+      validate: (v) => contactResearchOutputSchema.parse(v),
+      useGoogleSearch: true,
+    });
+    // Safety guardrail: drop any LinkedIn URL accidentally returned as a researched source
+    const sanitizedFindings = res.parsed.findings.map((f) => {
+      if (f.source_url && /linkedin\.com/i.test(f.source_url)) {
+        return { ...f, source_url: null, verification_status: 'unverified' as const };
+      }
+      return f;
+    });
+    const outTok = estimateTokens(res.rawOutput);
+    return {
+      data: { ...res.parsed, findings: sanitizedFindings },
+      meta: buildSuccessMeta({
+        provider: 'gemini',
+        usedModel: res.usedModel,
+        promptId: promptDef.id,
+        promptVersion: promptDef.version,
+        start,
+        inTokEst: inTok,
+        outTokEst: outTok,
+        usage: res.usage,
+        inputHash,
+      }),
+    };
+  } catch (err) {
+    if (params.strictNoFallback) {
+      throw err instanceof Error ? err : new Error(String(err));
+    }
+    return {
+      data: {
+        company_summary: null,
+        industry: params.contact.industry || null,
+        business_model: null,
+        location: params.contact.location || null,
+        current_role_note: params.contact.current_designation || null,
+        decision_maker_signal: null,
+        naturexpress_relevance: null,
+        recent_developments: [],
+        recommended_angle: 'Manual check recommended — automated public search encountered an error.',
+        findings: [],
+        missing_information: ['Automated public search failed; verify company & role manually.'],
+        insufficient_info: true,
+        confidence_level: 'Low',
+      },
+      meta: buildFallbackMeta({
+        promptId: promptDef.id,
+        promptVersion: promptDef.version,
+        start,
+        inTokEst: inTok,
+        inputHash,
+        errorMessage: err instanceof Error ? err.message : 'Contact research failed',
+      }),
+    };
+  }
 }

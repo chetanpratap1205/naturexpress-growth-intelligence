@@ -13,7 +13,9 @@ import {
   writeLocalStore,
 } from '@/lib/db/local-adapter';
 import { runDuplicateScan } from '@/lib/db/service';
+import { chunkArray, fetchAllRows } from '@/lib/db/supabase-pagination';
 import { sbGetOrCreatePreferences, sbLogActivity, sbRunDuplicateScan } from '@/lib/db/supabase-service';
+import { researchAndSaveContact } from '@/lib/research/service';
 import type {
   AutomationSettingsRecord,
   ContactRecord,
@@ -169,6 +171,7 @@ export function enqueueLocalJobs(
     priority?: number;
     payload?: Record<string, unknown>;
     batch_id?: string | null;
+    campaign_id?: string | null;
     version_tag?: string;
   }>,
 ): { enqueued: number; skipped_existing: number; job_ids: string[] } {
@@ -199,6 +202,7 @@ export function enqueueLocalJobs(
       existing.priority = item.priority ?? existing.priority;
       existing.payload = item.payload ?? existing.payload;
       existing.batch_id = item.batch_id ?? existing.batch_id;
+      existing.campaign_id = item.campaign_id ?? existing.campaign_id ?? null;
       existing.updated_at = ts;
       jobIds.push(existing.id);
       enqueued += 1;
@@ -223,6 +227,7 @@ export function enqueueLocalJobs(
         payload: item.payload ?? {},
         result_summary: null,
         batch_id: item.batch_id ?? null,
+        campaign_id: item.campaign_id ?? null,
         ai_provider: null,
         ai_model: null,
         tokens_used: null,
@@ -259,6 +264,7 @@ export async function sbEnqueueJobs(
     priority?: number;
     payload?: Record<string, unknown>;
     batch_id?: string | null;
+    campaign_id?: string | null;
     version_tag?: string;
   }>,
 ): Promise<{ enqueued: number; skipped_existing: number; job_ids: string[]; migrationRequired: boolean }> {
@@ -272,37 +278,41 @@ export async function sbEnqueueJobs(
     priority: item.priority ?? 50,
     payload: item.payload ?? {},
     batch_id: item.batch_id ?? null,
+    ...(item.campaign_id ? { campaign_id: item.campaign_id } : {}),
     run_after: ts,
   }));
 
   if (rows.length === 0) return { enqueued: 0, skipped_existing: 0, job_ids: [], migrationRequired: false };
 
-  const { data, error } = await supabase
-    .from('processing_jobs')
-    .upsert(rows, { onConflict: 'user_id,idempotency_key', ignoreDuplicates: true })
-    .select('id, contact_id, job_type');
+  const created: Array<{ id: string; contact_id: string | null; job_type: string }> = [];
+  for (const batch of chunkArray(rows, 200)) {
+    const { data, error } = await supabase
+      .from('processing_jobs')
+      .upsert(batch, { onConflict: 'user_id,idempotency_key', ignoreDuplicates: true })
+      .select('id, contact_id, job_type');
 
-  if (isMissingRelationError(error)) {
-    return { enqueued: 0, skipped_existing: 0, job_ids: [], migrationRequired: true };
+    if (isMissingRelationError(error)) {
+      return { enqueued: 0, skipped_existing: 0, job_ids: [], migrationRequired: true };
+    }
+    if (error) throw new Error(error.message);
+    if (data) created.push(...(data as Array<{ id: string; contact_id: string | null; job_type: string }>));
   }
-  if (error) throw new Error(error.message);
 
-  const created = data || [];
   const analyzeContactIds = created
     .filter((r) => r.job_type === 'analyze_contact' && r.contact_id)
     .map((r) => r.contact_id as string);
-  if (analyzeContactIds.length > 0) {
+  for (const idChunk of chunkArray(analyzeContactIds, 200)) {
     await supabase
       .from('contacts')
       .update({ processing_status: 'QUEUED' })
       .eq('user_id', userId)
-      .in('id', analyzeContactIds);
+      .in('id', idChunk);
   }
 
   return {
     enqueued: created.length,
     skipped_existing: rows.length - created.length,
-    job_ids: created.map((r) => r.id as string),
+    job_ids: created.map((r) => r.id),
     migrationRequired: false,
   };
 }
@@ -514,6 +524,8 @@ async function executeSingleLocalJob(
             job_type: 'generate_draft',
             priority: scoreRec.outreach_priority === 'High' ? 75 : 45,
             batch_id: job.batch_id,
+            campaign_id: job.campaign_id ?? null,
+            payload: job.payload?.campaign_label ? { campaign_label: job.payload.campaign_label } : {},
             version_tag: scoreRec.id,
           },
         ]);
@@ -606,6 +618,8 @@ async function executeSingleLocalJob(
         ai_provider: meta.provider,
         ai_model: meta.model,
         prompt_version: meta.prompt_version,
+        campaign_id: job.campaign_id ?? null,
+        campaign_label: typeof job.payload?.campaign_label === 'string' ? job.payload.campaign_label : null,
         is_active: true,
         created_at: nowIso(),
         updated_at: nowIso(),
@@ -664,6 +678,48 @@ async function executeSingleLocalJob(
           quality_gate_passed: qg.passed,
           quality_score: qg.score,
           is_fallback: meta.is_fallback_warning,
+        },
+      });
+      return { ok: true };
+    }
+
+    if (job.job_type === 'research_contact') {
+      const productFocus =
+        typeof job.payload?.product_focus === 'string' ? job.payload.product_focus : null;
+      const userNotes =
+        typeof job.payload?.user_supplied_notes === 'string' ? job.payload.user_supplied_notes : null;
+      const researchRes = await researchAndSaveContact({
+        userId,
+        contactId: contact.id,
+        productFocus,
+        userSuppliedNotes: userNotes,
+        jobId: job.id,
+        strictNoFallback: false,
+      });
+      if (!researchRes.record.insufficient_info) {
+        enqueueLocalJobs(userId, [
+          {
+            contact_id: contact.id,
+            job_type: 'analyze_contact',
+            priority: 65,
+            batch_id: job.batch_id,
+            campaign_id: job.campaign_id ?? null,
+            payload: job.payload?.campaign_label ? { campaign_label: job.payload.campaign_label } : {},
+            version_tag: `research-${researchRes.record.id.slice(0, 8)}`,
+          },
+        ]);
+      }
+      finishLocalJob(userId, job.id, {
+        status: 'COMPLETED',
+        ai_provider: researchRes.meta.provider,
+        ai_model: researchRes.meta.model,
+        tokens_used: researchRes.meta.tokens_used,
+        estimated_cost_usd: researchRes.meta.estimated_cost_usd,
+        duration_ms: Date.now() - t0,
+        result_summary: {
+          findings_count: researchRes.record.findings.length,
+          confidence_level: researchRes.record.confidence_level,
+          insufficient_info: researchRes.record.insufficient_info,
         },
       });
       return { ok: true };
@@ -741,7 +797,7 @@ function finishLocalJob(
 
 export async function processLocalQueueBatch(
   userId: string,
-  opts?: { limit?: number; force?: boolean },
+  opts?: { limit?: number; force?: boolean; enforceRateLimit?: boolean },
 ): Promise<{
   processed: number;
   succeeded: number;
@@ -754,8 +810,9 @@ export async function processLocalQueueBatch(
     return { processed: 0, succeeded: 0, failed: 0, skipped_reason: 'Queue is paused.', worker_id: 'local' };
   }
 
+  const aiIsLive = getAIStatus().active_provider !== 'rules_baseline';
   const todayCost = estimateLocalTodayCost(userId);
-  if (todayCost >= settings.daily_ai_cost_limit_usd && getAIStatus().active_provider !== 'rules_baseline') {
+  if (todayCost >= settings.daily_ai_cost_limit_usd && aiIsLive) {
     return {
       processed: 0,
       succeeded: 0,
@@ -767,7 +824,26 @@ export async function processLocalQueueBatch(
 
   recoverStaleLocalLocks(userId);
   const workerId = `worker-${process.pid}-${Date.now()}`;
-  const batchLimit = Math.min(opts?.limit ?? settings.batch_size, 25);
+  let batchLimit = Math.min(opts?.limit ?? settings.batch_size, 25);
+
+  if ((aiIsLive && !opts?.force) || opts?.enforceRateLimit) {
+    const oneMinuteAgo = new Date(Date.now() - 60_000).toISOString();
+    const recentCount = readLocalStore().processing_jobs.filter(
+      (j) => j.user_id === userId && j.started_at && j.started_at >= oneMinuteAgo,
+    ).length;
+    const remainingPerMin = Math.max(0, settings.max_jobs_per_minute - recentCount);
+    if (remainingPerMin === 0) {
+      return {
+        processed: 0,
+        succeeded: 0,
+        failed: 0,
+        skipped_reason: `Rate limit reached (${recentCount}/${settings.max_jobs_per_minute} jobs in the last minute).`,
+        worker_id: workerId,
+      };
+    }
+    batchLimit = Math.min(batchLimit, remainingPerMin);
+  }
+
   const ts = nowIso();
 
   // Claim jobs atomically inside local store
@@ -847,7 +923,7 @@ export function retryFailedLocalJobs(userId: string, jobId?: string): number {
 export async function sbProcessQueueBatch(
   supabase: SupabaseClient,
   userId: string,
-  opts?: { limit?: number; force?: boolean },
+  opts?: { limit?: number; force?: boolean; enforceRateLimit?: boolean; claimUserId?: string },
 ): Promise<{
   processed: number;
   succeeded: number;
@@ -871,14 +947,63 @@ export async function sbProcessQueueBatch(
     return { processed: 0, succeeded: 0, failed: 0, skipped_reason: 'Queue is paused.', worker_id: 'supabase' };
   }
 
-  const workerId = `sb-worker-${Date.now()}`;
-  const batchLimit = Math.min(opts?.limit ?? settings.batch_size, 25);
+  const aiIsLive = getAIStatus().active_provider !== 'rules_baseline';
+  const todayStartIso = `${todayDateStr()}T00:00:00.000Z`;
+  const { data: todayLogs } = await fetchAllRows<{ estimated_cost_usd: number | null }>(() =>
+    supabase
+      .from('ai_analysis_logs')
+      .select('estimated_cost_usd')
+      .eq('user_id', userId)
+      .gte('created_at', todayStartIso)
+      .order('id', { ascending: true }),
+  );
+  const todayCost = todayLogs.reduce((sum, l) => sum + Number(l.estimated_cost_usd || 0), 0);
+  if (todayCost >= Number(settings.daily_ai_cost_limit_usd) && aiIsLive) {
+    return {
+      processed: 0,
+      succeeded: 0,
+      failed: 0,
+      skipped_reason: `Daily AI cost limit reached ($${todayCost.toFixed(4)} / $${Number(settings.daily_ai_cost_limit_usd).toFixed(2)}).`,
+      worker_id: 'supabase',
+    };
+  }
 
-  const { data: claimed, error: claimErr } = await supabase.rpc('claim_processing_jobs', {
-    p_worker_id: workerId,
-    p_limit: batchLimit,
-    p_stale_minutes: STALE_LOCK_MINUTES,
-  });
+  const workerId = `sb-worker-${Date.now()}`;
+  let batchLimit = Math.min(opts?.limit ?? settings.batch_size, 25);
+
+  if ((aiIsLive && !opts?.force) || opts?.enforceRateLimit) {
+    const oneMinuteAgo = new Date(Date.now() - 60_000).toISOString();
+    const { count: recentCountRaw } = await supabase
+      .from('processing_jobs')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', userId)
+      .gte('started_at', oneMinuteAgo);
+    const recentCount = recentCountRaw || 0;
+    const remainingPerMin = Math.max(0, settings.max_jobs_per_minute - recentCount);
+    if (remainingPerMin === 0) {
+      return {
+        processed: 0,
+        succeeded: 0,
+        failed: 0,
+        skipped_reason: `Rate limit reached (${recentCount}/${settings.max_jobs_per_minute} jobs in the last minute).`,
+        worker_id: workerId,
+      };
+    }
+    batchLimit = Math.min(batchLimit, remainingPerMin);
+  }
+
+  const { data: claimed, error: claimErr } = opts?.claimUserId
+    ? await supabase.rpc('claim_processing_jobs_for_user', {
+        p_user_id: opts.claimUserId,
+        p_worker_id: workerId,
+        p_limit: batchLimit,
+        p_stale_minutes: STALE_LOCK_MINUTES,
+      })
+    : await supabase.rpc('claim_processing_jobs', {
+        p_worker_id: workerId,
+        p_limit: batchLimit,
+        p_stale_minutes: STALE_LOCK_MINUTES,
+      });
   if (claimErr) {
     if (isMissingRelationError(claimErr)) {
       return { processed: 0, succeeded: 0, failed: 0, migrationRequired: true, skipped_reason: claimErr.message, worker_id: workerId };
@@ -892,18 +1017,22 @@ export async function sbProcessQueueBatch(
   }
 
   const prefs = await sbGetOrCreatePreferences(supabase, userId);
-  const strictAi = settings.strict_ai_mode && getAIStatus().active_provider !== 'rules_baseline';
+  const strictAi = settings.strict_ai_mode && aiIsLive;
+  const concurrency = Math.max(1, Math.min(settings.concurrency, 5));
   let succeeded = 0;
   let failed = 0;
 
-  for (const job of jobs) {
+  async function executeSingleSbJob(job: ProcessingJobRecord): Promise<boolean> {
     const t0 = Date.now();
     try {
       if (job.job_type === 'scan_duplicates') {
         const res = await sbRunDuplicateScan(supabase, userId);
-        await supabase.from('processing_jobs').update({ status: 'COMPLETED', locked_by: null, locked_at: null, completed_at: nowIso(), result_summary: res, duration_ms: Date.now() - t0 }).eq('user_id', userId).eq('id', job.id);
-        succeeded += 1;
-        continue;
+        await supabase.from('processing_jobs').update({ status: 'COMPLETED', locked_by: null, locked_at: null, completed_at: nowIso(), updated_at: nowIso(), result_summary: res, duration_ms: Date.now() - t0 }).eq('user_id', userId).eq('id', job.id);
+        return true;
+      }
+      if (job.job_type === 'daily_priority_refresh') {
+        await supabase.from('processing_jobs').update({ status: 'COMPLETED', locked_by: null, locked_at: null, completed_at: nowIso(), updated_at: nowIso(), result_summary: { refreshed_at: nowIso() }, duration_ms: Date.now() - t0 }).eq('user_id', userId).eq('id', job.id);
+        return true;
       }
       if (!job.contact_id) throw new Error('contact_id required');
       const { data: contactRow } = await supabase.from('contacts').select('*').eq('user_id', userId).eq('id', job.contact_id).maybeSingle();
@@ -915,7 +1044,7 @@ export async function sbProcessQueueBatch(
         const verifiedFacts = extractVerifiedFacts(contact);
         const missing = identifyMissingContactFields(contact);
 
-        await supabase.from('contacts').update({
+        const updatePayload: Record<string, unknown> = {
           seniority: cls.seniority,
           decision_making_authority: cls.decision_making_authority_summary,
           potential_business_relevance: cls.potential_business_relevance,
@@ -925,10 +1054,21 @@ export async function sbProcessQueueBatch(
           processing_status: 'READY_FOR_REVIEW',
           missing_fields: missing,
           verified_facts: verifiedFacts,
-          inferred_facts: { seniority: cls.seniority, inferred_industry: cls.inferred_industry, confidence_level: cls.confidence_level || 'Low' },
+          inferred_facts: {
+            seniority: cls.seniority,
+            inferred_industry: cls.inferred_industry,
+            decision_making_authority_summary: cls.decision_making_authority_summary,
+            potential_business_relevance: cls.potential_business_relevance,
+            confidence_level: cls.confidence_level || 'Low',
+          },
           last_analyzed_at: nowIso(),
           ready_for_review_at: nowIso(),
-        }).eq('user_id', userId).eq('id', contact.id);
+        };
+        if (!contact.industry && cls.inferred_industry) {
+          updatePayload.industry = cls.inferred_industry;
+          updatePayload.field_provenance = { ...(contact.field_provenance || {}), industry: 'ai_inferred' };
+        }
+        await supabase.from('contacts').update(updatePayload).eq('user_id', userId).eq('id', contact.id);
 
         await supabase.from('contact_classifications').delete().eq('user_id', userId).eq('contact_id', contact.id);
         await supabase.from('contact_classifications').insert(
@@ -989,22 +1129,36 @@ export async function sbProcessQueueBatch(
           usage_source: meta.usage_source,
           estimated_cost_usd: meta.estimated_cost_usd,
           input_hash: meta.input_hash,
+          error_message: meta.error_message,
         });
 
-        if (settings.auto_draft_high_priority && !cls.insufficient_info && cls.recommended_motion !== 'skip' && (cls.outreach_priority === 'High' || cls.outreach_priority === 'Medium')) {
-          await sbEnqueueJobs(supabase, userId, [{ contact_id: contact.id, job_type: 'generate_draft', priority: cls.outreach_priority === 'High' ? 75 : 45, batch_id: job.batch_id, version_tag: (scoreRow?.id as string) || 'v2' }]);
+        if (
+          settings.auto_draft_high_priority &&
+          !cls.insufficient_info &&
+          cls.recommended_motion !== 'skip' &&
+          (cls.outreach_priority === 'High' || cls.outreach_priority === 'Medium') &&
+          contact.workflow_status !== 'NOT_INTERESTED'
+        ) {
+          await sbEnqueueJobs(supabase, userId, [{
+            contact_id: contact.id,
+            job_type: 'generate_draft',
+            priority: cls.outreach_priority === 'High' ? 75 : 45,
+            batch_id: job.batch_id,
+            campaign_id: job.campaign_id ?? null,
+            payload: job.payload?.campaign_label ? { campaign_label: job.payload.campaign_label } : {},
+            version_tag: (scoreRow?.id as string) || 'v2',
+          }]);
         }
 
         const tokensUsed = (meta.input_tokens_actual ?? meta.input_tokens_est) + (meta.output_tokens_actual ?? meta.output_tokens_est) + (meta.thought_tokens_actual ?? 0);
         await supabase.from('processing_jobs').update({
-          status: 'COMPLETED', locked_by: null, locked_at: null, completed_at: nowIso(),
+          status: 'COMPLETED', locked_by: null, locked_at: null, completed_at: nowIso(), updated_at: nowIso(),
           ai_provider: meta.provider, ai_model: meta.model, tokens_used: tokensUsed,
           estimated_cost_usd: meta.estimated_cost_usd, duration_ms: Date.now() - t0,
-          result_summary: { recommended_product: cls.recommended_product, composite_score: cls.composite_score, priority: cls.outreach_priority, is_fallback: meta.is_fallback_warning },
+          result_summary: { recommended_product: cls.recommended_product, composite_score: cls.composite_score, priority: cls.outreach_priority, is_fallback: meta.is_fallback_warning, confidence: cls.confidence_level },
         }).eq('user_id', userId).eq('id', job.id);
-        await sbLogActivity(supabase, userId, { contact_id: contact.id, activity_type: 'auto_analyzed', description: `Auto-analyzed ${contact.full_name} → ${cls.recommended_product} (${cls.composite_score}/100).` });
-        succeeded += 1;
-        continue;
+        await sbLogActivity(supabase, userId, { contact_id: contact.id, activity_type: 'auto_analyzed', description: `Auto-analyzed ${contact.full_name} → ${cls.recommended_product} (${cls.composite_score}/100, ${cls.outreach_priority}, ${meta.provider}/${meta.model}).` });
+        return true;
       }
 
       if (job.job_type === 'generate_draft') {
@@ -1018,23 +1172,101 @@ export async function sbProcessQueueBatch(
         });
         const motion = score?.recommended_motion && score.recommended_motion !== 'skip' ? score.recommended_motion : 'nurture';
         const qg = evaluateMessageQuality({ message: msgOut.recommended_message, contact, score, motion, previousOutbound: (prevMsgs || []) as [], conversationalObjective: msgOut.conversational_objective });
+        const matchedProd = PRODUCT_CATALOG.find((p) => p.name === score?.recommended_product);
         await supabase.from('outreach_drafts').update({ is_active: false }).eq('user_id', userId).eq('contact_id', contact.id).eq('is_active', true);
         await supabase.from('outreach_drafts').insert({
-          user_id: userId, contact_id: contact.id, motion, language: prefs.default_language,
+          user_id: userId, contact_id: contact.id, product_id: matchedProd?.id || null, motion, language: prefs.default_language,
           selected_strategy: msgOut.selected_strategy, strategy_selection_reason: msgOut.strategy_selection_reason,
           strategies: msgOut.strategies, recommended_message: msgOut.recommended_message,
           alternative_message: msgOut.alternative_message, conversational_objective: msgOut.conversational_objective,
           supporting_evidence: msgOut.supporting_evidence || [], potential_objection: msgOut.potential_objection || null,
           suggested_next_step: msgOut.suggested_next_step || null, is_fallback: meta.is_fallback_warning,
-          approval_status: 'DRAFT', quality_gate: qg, ai_provider: meta.provider, ai_model: meta.model, prompt_version: meta.prompt_version, is_active: true,
+          approval_status: 'DRAFT', quality_gate: qg, ai_provider: meta.provider, ai_model: meta.model, prompt_version: meta.prompt_version,
+          ...(job.campaign_id ? { campaign_id: job.campaign_id } : {}),
+          ...(typeof job.payload?.campaign_label === 'string' ? { campaign_label: job.payload.campaign_label } : {}),
+          is_active: true,
         });
+        const contactUpdate: Record<string, unknown> = {
+          processing_status: 'READY_FOR_REVIEW',
+          ready_for_review_at: nowIso(),
+        };
         if (['NEW', 'ANALYZED'].includes(contact.workflow_status)) {
-          await supabase.from('contacts').update({ workflow_status: 'MESSAGE_READY', processing_status: 'READY_FOR_REVIEW', ready_for_review_at: nowIso() }).eq('user_id', userId).eq('id', contact.id);
+          contactUpdate.workflow_status = 'MESSAGE_READY';
         }
-        const tokensUsed = (meta.input_tokens_actual ?? meta.input_tokens_est) + (meta.output_tokens_actual ?? meta.output_tokens_est);
-        await supabase.from('processing_jobs').update({ status: 'COMPLETED', locked_by: null, locked_at: null, completed_at: nowIso(), ai_provider: meta.provider, ai_model: meta.model, tokens_used: tokensUsed, estimated_cost_usd: meta.estimated_cost_usd, duration_ms: Date.now() - t0, result_summary: { quality_gate_passed: qg.passed, quality_score: qg.score } }).eq('user_id', userId).eq('id', job.id);
-        succeeded += 1;
-        continue;
+        await supabase.from('contacts').update(contactUpdate).eq('user_id', userId).eq('id', contact.id);
+
+        await supabase.from('ai_analysis_logs').insert({
+          user_id: userId,
+          contact_id: contact.id,
+          job_id: job.id,
+          operation: 'generate_draft',
+          provider: meta.provider,
+          model: meta.model,
+          prompt_id: meta.prompt_id,
+          prompt_version: meta.prompt_version,
+          status: meta.status,
+          latency_ms: meta.latency_ms,
+          input_tokens_est: meta.input_tokens_est,
+          output_tokens_est: meta.output_tokens_est,
+          input_tokens_actual: meta.input_tokens_actual,
+          output_tokens_actual: meta.output_tokens_actual,
+          thought_tokens_actual: meta.thought_tokens_actual,
+          usage_source: meta.usage_source,
+          estimated_cost_usd: meta.estimated_cost_usd,
+          input_hash: meta.input_hash,
+          error_message: meta.error_message,
+        });
+
+        await sbLogActivity(supabase, userId, {
+          contact_id: contact.id,
+          activity_type: 'auto_draft_ready',
+          description: `Auto-drafted message for ${contact.full_name} (Quality Gate: ${qg.passed ? 'PASS' : 'FLAGGED'}). Ready for human review.`,
+        });
+
+        const tokensUsed = (meta.input_tokens_actual ?? meta.input_tokens_est) + (meta.output_tokens_actual ?? meta.output_tokens_est) + (meta.thought_tokens_actual ?? 0);
+        await supabase.from('processing_jobs').update({ status: 'COMPLETED', locked_by: null, locked_at: null, completed_at: nowIso(), updated_at: nowIso(), ai_provider: meta.provider, ai_model: meta.model, tokens_used: tokensUsed, estimated_cost_usd: meta.estimated_cost_usd, duration_ms: Date.now() - t0, result_summary: { quality_gate_passed: qg.passed, quality_score: qg.score, is_fallback: meta.is_fallback_warning } }).eq('user_id', userId).eq('id', job.id);
+        return true;
+      }
+
+      if (job.job_type === 'research_contact') {
+        const productFocus =
+          typeof job.payload?.product_focus === 'string' ? job.payload.product_focus : null;
+        const userNotes =
+          typeof job.payload?.user_supplied_notes === 'string' ? job.payload.user_supplied_notes : null;
+        const researchRes = await researchAndSaveContact({
+          userId,
+          contactId: contact.id,
+          productFocus,
+          userSuppliedNotes: userNotes,
+          jobId: job.id,
+          strictNoFallback: false,
+          supabase,
+        });
+        if (!researchRes.record.insufficient_info) {
+          await sbEnqueueJobs(supabase, userId, [
+            {
+              contact_id: contact.id,
+              job_type: 'analyze_contact',
+              priority: 65,
+              batch_id: job.batch_id,
+              campaign_id: job.campaign_id ?? null,
+              payload: job.payload?.campaign_label ? { campaign_label: job.payload.campaign_label } : {},
+              version_tag: `research-${researchRes.record.id.slice(0, 8)}`,
+            },
+          ]);
+        }
+        await supabase.from('processing_jobs').update({
+          status: 'COMPLETED', locked_by: null, locked_at: null, completed_at: nowIso(), updated_at: nowIso(),
+          ai_provider: researchRes.meta.provider, ai_model: researchRes.meta.model,
+          tokens_used: researchRes.meta.tokens_used, estimated_cost_usd: researchRes.meta.estimated_cost_usd,
+          duration_ms: Date.now() - t0,
+          result_summary: {
+            findings_count: researchRes.record.findings.length,
+            confidence_level: researchRes.record.confidence_level,
+            insufficient_info: researchRes.record.insufficient_info,
+          },
+        }).eq('user_id', userId).eq('id', job.id);
+        return true;
       }
 
       throw new Error(`Unsupported job type: ${job.job_type}`);
@@ -1046,11 +1278,38 @@ export async function sbProcessQueueBatch(
         error_history: [...(job.error_history || []), { at: nowIso(), attempt: job.attempts, error: msg }].slice(-10),
         run_after: new Date(Date.now() + Math.min(300_000, 10_000 * 2 ** Math.max(0, job.attempts - 1))).toISOString(),
         duration_ms: Date.now() - t0,
+        updated_at: nowIso(),
       }).eq('user_id', userId).eq('id', job.id);
       if (job.contact_id) {
         await supabase.from('contacts').update({ processing_status: 'FAILED' }).eq('user_id', userId).eq('id', job.contact_id);
       }
-      failed += 1;
+      await supabase.from('ai_analysis_logs').insert({
+        user_id: userId,
+        contact_id: job.contact_id,
+        job_id: job.id,
+        operation: job.job_type,
+        provider: getAIStatus().active_provider,
+        model: getAIStatus().gemini_model,
+        prompt_id: job.job_type,
+        prompt_version: '2.0.0',
+        status: 'error',
+        latency_ms: Date.now() - t0,
+        input_tokens_est: null,
+        output_tokens_est: null,
+        estimated_cost_usd: 0,
+        input_hash: null,
+        error_message: msg,
+      });
+      return false;
+    }
+  }
+
+  for (let i = 0; i < jobs.length; i += concurrency) {
+    const chunk = jobs.slice(i, i + concurrency);
+    const results = await Promise.all(chunk.map((job) => executeSingleSbJob(job)));
+    for (const ok of results) {
+      if (ok) succeeded += 1;
+      else failed += 1;
     }
   }
 

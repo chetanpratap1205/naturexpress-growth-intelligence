@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { withAuth } from '@/lib/api-helpers';
 import { readLocalStore, recordActivity, writeLocalStore } from '@/lib/db/local-adapter';
 import { createSupabaseServerClient, isSupabaseConfigured } from '@/lib/db/supabase-config';
+import { fetchAllRows } from '@/lib/db/supabase-pagination';
 import { sbLogActivity } from '@/lib/db/supabase-service';
 import { newId, nowIso, todayDateStr } from '@/lib/utils';
 
@@ -29,11 +30,15 @@ export async function GET() {
     if (isSupabaseConfigured()) {
       const supabase = await createSupabaseServerClient();
       const [cRes, fRes] = await Promise.all([
-        supabase.from('contacts').select('id, full_name, company_name, workflow_status, linkedin_url').eq('user_id', session.userId).is('archived_at', null),
-        supabase.from('follow_ups').select('*').eq('user_id', session.userId).order('due_date', { ascending: true }),
+        fetchAllRows<{ id: string; full_name: string; company_name: string | null; workflow_status: string; linkedin_url: string | null }>(() =>
+          supabase.from('contacts').select('id, full_name, company_name, workflow_status, linkedin_url').eq('user_id', session.userId).is('archived_at', null).order('id', { ascending: true }),
+        ),
+        fetchAllRows<Record<string, unknown> & { contact_id: string; status: string; due_date: string }>(() =>
+          supabase.from('follow_ups').select('*').eq('user_id', session.userId).order('due_date', { ascending: true }).order('id', { ascending: true }),
+        ),
       ]);
-      const cMap = new Map((cRes.data || []).map((c) => [c.id, c]));
-      const items = (fRes.data || [])
+      const cMap = new Map(cRes.data.map((c) => [c.id, c]));
+      const items = fRes.data
         .filter((f) => cMap.has(f.contact_id))
         .map((f) => {
           const ct = cMap.get(f.contact_id)!;

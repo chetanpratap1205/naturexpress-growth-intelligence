@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { withAuth } from '@/lib/api-helpers';
 import { readLocalStore, writeLocalStore } from '@/lib/db/local-adapter';
 import { createSupabaseServerClient, isSupabaseConfigured } from '@/lib/db/supabase-config';
+import { fetchAllRows } from '@/lib/db/supabase-pagination';
 import type { ContactRecord, ProductOpportunityName, TargetAccountRecord } from '@/lib/db/types';
 import {
   discoverAndSaveTargetAccounts,
@@ -37,8 +38,12 @@ export async function GET() {
     if (isSupabaseConfigured()) {
       const supabase = await createSupabaseServerClient();
       const [acctRes, contactsRes] = await Promise.all([
-        supabase.from('target_accounts').select('*').eq('user_id', session.userId).neq('research_status', 'ARCHIVED').order('created_at', { ascending: false }),
-        supabase.from('contacts').select('*').eq('user_id', session.userId).is('archived_at', null),
+        fetchAllRows<TargetAccountRecord>(() =>
+          supabase.from('target_accounts').select('*').eq('user_id', session.userId).neq('research_status', 'ARCHIVED').order('created_at', { ascending: false }).order('id', { ascending: true }),
+        ),
+        fetchAllRows<ContactRecord>(() =>
+          supabase.from('contacts').select('*').eq('user_id', session.userId).is('archived_at', null).order('id', { ascending: true }),
+        ),
       ]);
       if (acctRes.error && (acctRes.error.code === 'PGRST205' || /does not exist|could not find/i.test(acctRes.error.message))) {
         return NextResponse.json({
@@ -47,8 +52,8 @@ export async function GET() {
           migration_file: 'supabase/migrations/003_phase2_automation_discovery.sql',
         });
       }
-      const contacts = (contactsRes.data || []) as ContactRecord[];
-      const accounts = ((acctRes.data || []) as TargetAccountRecord[]).map((a) =>
+      const contacts = contactsRes.data;
+      const accounts = acctRes.data.map((a) =>
         matchAccountAgainstContacts(a, contacts),
       );
       return NextResponse.json({ accounts, migration_required: false });
@@ -104,8 +109,10 @@ export async function POST(req: NextRequest) {
       };
 
       if (useSb && supabase) {
-        const { data: contactsData } = await supabase.from('contacts').select('*').eq('user_id', session.userId).is('archived_at', null);
-        const matched = matchAccountAgainstContacts(record, (contactsData || []) as ContactRecord[]);
+        const { data: contactsData } = await fetchAllRows<ContactRecord>(() =>
+          supabase.from('contacts').select('*').eq('user_id', session.userId).is('archived_at', null).order('id', { ascending: true }),
+        );
+        const matched = matchAccountAgainstContacts(record, contactsData);
         const { error } = await supabase.from('target_accounts').upsert({
           user_id: session.userId,
           company_name: matched.company_name,

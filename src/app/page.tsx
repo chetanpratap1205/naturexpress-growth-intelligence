@@ -31,9 +31,13 @@ interface CommandCentrePayload {
   product_stats: Array<{
     product: string;
     prospects: number;
+    researched?: number;
     sent: number;
+    replies?: number;
     qualified: number;
+    meetings?: number;
     converted: number;
+    revenue_inr?: number;
     conversion_rate_pct: number;
   }>;
   highest_converting_product: string;
@@ -149,10 +153,15 @@ export default function DashboardPage() {
   async function runQuickClassify() {
     setRunningOp(true);
     try {
-      await fetch('/api/automations', {
+      await fetch('/api/automation', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ job: 'classify_unprocessed', limit: 20 }),
+        body: JSON.stringify({ action: 'enqueue_unprocessed' }),
+      });
+      await fetch('/api/automation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'run_batch', limit: 20 }),
       });
       await load();
     } finally {
@@ -432,9 +441,12 @@ export default function DashboardPage() {
                     <tr className="border-b border-slate-200 text-slate-500 uppercase tracking-wider text-[10px]">
                       <th className="py-1.5 pr-3">Vertical</th>
                       <th className="py-1.5 pr-3 text-right">Prospects</th>
+                      <th className="py-1.5 pr-3 text-right">Researched</th>
                       <th className="py-1.5 pr-3 text-right">Sent</th>
-                      <th className="py-1.5 pr-3 text-right">Qualified</th>
+                      <th className="py-1.5 pr-3 text-right">Replies</th>
+                      <th className="py-1.5 pr-3 text-right">Meetings</th>
                       <th className="py-1.5 pr-3 text-right">Converted</th>
+                      <th className="py-1.5 pr-3 text-right">Revenue (₹)</th>
                       <th className="py-1.5 text-right">Conv. Rate</th>
                     </tr>
                   </thead>
@@ -443,9 +455,12 @@ export default function DashboardPage() {
                       <tr key={ps.product}>
                         <td className="py-1.5 pr-3 font-medium text-slate-900">{ps.product}</td>
                         <td className="py-1.5 pr-3 text-right tabular-nums text-slate-600">{ps.prospects}</td>
+                        <td className="py-1.5 pr-3 text-right tabular-nums text-slate-600">{ps.researched ?? 0}</td>
                         <td className="py-1.5 pr-3 text-right tabular-nums text-slate-600">{ps.sent}</td>
-                        <td className="py-1.5 pr-3 text-right tabular-nums text-slate-600">{ps.qualified}</td>
+                        <td className="py-1.5 pr-3 text-right tabular-nums text-slate-600">{ps.replies ?? 0}</td>
+                        <td className="py-1.5 pr-3 text-right tabular-nums text-slate-600">{ps.meetings ?? 0}</td>
                         <td className="py-1.5 pr-3 text-right tabular-nums font-semibold text-emerald-700">{ps.converted}</td>
+                        <td className="py-1.5 pr-3 text-right tabular-nums text-slate-700">{(ps.revenue_inr ?? 0).toLocaleString('en-IN')}</td>
                         <td className="py-1.5 text-right tabular-nums text-slate-700">{ps.conversion_rate_pct}%</td>
                       </tr>
                     ))}

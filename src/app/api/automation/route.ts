@@ -15,6 +15,7 @@ import {
 } from '@/lib/automation/queue';
 import { readLocalStore } from '@/lib/db/local-adapter';
 import { createSupabaseServerClient, isSupabaseConfigured } from '@/lib/db/supabase-config';
+import { fetchAllRows } from '@/lib/db/supabase-pagination';
 import { todayDateStr } from '@/lib/utils';
 
 const settingsPatchSchema = z.object({
@@ -55,28 +56,69 @@ export async function GET() {
     if (isSupabaseConfigured()) {
       const supabase = await createSupabaseServerClient();
       const { settings, migrationRequired } = await sbGetAutomationSettings(supabase, session.userId);
-      const [contactsRes, scoresRes, draftsRes, fuRes, logsRes, jobsRes] = await Promise.all([
-        supabase.from('contacts').select('id, full_name, workflow_status, processing_status').eq('user_id', session.userId).is('archived_at', null),
-        supabase.from('opportunity_scores').select('contact_id, outreach_priority, is_fallback').eq('user_id', session.userId).eq('is_latest', true),
-        supabase.from('outreach_drafts').select('contact_id, approval_status').eq('user_id', session.userId).eq('is_active', true),
-        supabase.from('follow_ups').select('id, due_date, status').eq('user_id', session.userId).eq('status', 'PENDING'),
+      const todayStartIso = `${today}T00:00:00.000Z`;
+      const [
+        contactsRes,
+        scoresRes,
+        draftsRes,
+        fuRes,
+        logsRes,
+        todayLogsRes,
+        jobsRes,
+        pendingCountRes,
+        processingCountRes,
+        completedCountRes,
+        failedCountRes,
+      ] = await Promise.all([
+        fetchAllRows<{ id: string; full_name: string; workflow_status: string; processing_status: string | null }>(() =>
+          supabase.from('contacts').select('id, full_name, workflow_status, processing_status').eq('user_id', session.userId).is('archived_at', null).order('id', { ascending: true }),
+        ),
+        fetchAllRows<{ contact_id: string; outreach_priority: string; is_fallback: boolean | null }>(() =>
+          supabase.from('opportunity_scores').select('contact_id, outreach_priority, is_fallback').eq('user_id', session.userId).eq('is_latest', true).order('id', { ascending: true }),
+        ),
+        fetchAllRows<{ contact_id: string; approval_status: string }>(() =>
+          supabase.from('outreach_drafts').select('contact_id, approval_status').eq('user_id', session.userId).eq('is_active', true).order('id', { ascending: true }),
+        ),
+        fetchAllRows<{ id: string; due_date: string; status: string }>(() =>
+          supabase.from('follow_ups').select('id, due_date, status').eq('user_id', session.userId).eq('status', 'PENDING').order('id', { ascending: true }),
+        ),
         supabase.from('ai_analysis_logs').select('*').eq('user_id', session.userId).order('created_at', { ascending: false }).limit(80),
+        fetchAllRows<{ estimated_cost_usd: number | null }>(() =>
+          supabase.from('ai_analysis_logs').select('estimated_cost_usd').eq('user_id', session.userId).gte('created_at', todayStartIso).order('id', { ascending: true }),
+        ),
         migrationRequired
           ? Promise.resolve({ data: [], error: null })
           : supabase.from('processing_jobs').select('*').eq('user_id', session.userId).order('created_at', { ascending: false }).limit(100),
+        migrationRequired
+          ? Promise.resolve({ count: 0 })
+          : supabase.from('processing_jobs').select('id', { count: 'exact', head: true }).eq('user_id', session.userId).eq('status', 'PENDING'),
+        migrationRequired
+          ? Promise.resolve({ count: 0 })
+          : supabase.from('processing_jobs').select('id', { count: 'exact', head: true }).eq('user_id', session.userId).eq('status', 'PROCESSING'),
+        migrationRequired
+          ? Promise.resolve({ count: 0 })
+          : supabase.from('processing_jobs').select('id', { count: 'exact', head: true }).eq('user_id', session.userId).eq('status', 'COMPLETED'),
+        migrationRequired
+          ? Promise.resolve({ count: 0 })
+          : supabase.from('processing_jobs').select('id', { count: 'exact', head: true }).eq('user_id', session.userId).in('status', ['FAILED', 'DEAD_LETTER']),
       ]);
 
-      const contacts = contactsRes.data || [];
+      const contacts = contactsRes.data;
       const contactMap = new Map(contacts.map((c) => [c.id, c.full_name]));
-      const scores = scoresRes.data || [];
+      const scores = scoresRes.data;
       const scoredSet = new Set(scores.map((s) => s.contact_id));
-      const drafts = draftsRes.data || [];
+      const drafts = draftsRes.data;
       const logs = logsRes.data || [];
       const jobs = (jobsRes.data || []) as Array<Record<string, unknown>>;
-      const fus = fuRes.data || [];
+      const fus = fuRes.data;
+
+      const jobsPending = pendingCountRes.count ?? jobs.filter((j) => j.status === 'PENDING').length;
+      const jobsProcessing = processingCountRes.count ?? jobs.filter((j) => j.status === 'PROCESSING').length;
+      const jobsCompleted = completedCountRes.count ?? jobs.filter((j) => j.status === 'COMPLETED').length;
+      const jobsFailed = failedCountRes.count ?? jobs.filter((j) => j.status === 'FAILED' || j.status === 'DEAD_LETTER').length;
 
       const totalCost = logs.reduce((acc, l) => acc + Number(l.estimated_cost_usd || 0), 0);
-      const todayCost = logs.filter((l) => String(l.created_at || '').slice(0, 10) === today).reduce((acc, l) => acc + Number(l.estimated_cost_usd || 0), 0);
+      const todayCost = todayLogsRes.data.reduce((acc, l) => acc + Number(l.estimated_cost_usd || 0), 0);
 
       return NextResponse.json({
         storage_mode: 'supabase',
@@ -86,10 +128,10 @@ export async function GET() {
         ai_status: aiStatus,
         overview: {
           waiting_for_analysis: contacts.filter((c) => !scoredSet.has(c.id)).length,
-          jobs_pending: jobs.filter((j) => j.status === 'PENDING').length,
-          jobs_processing: jobs.filter((j) => j.status === 'PROCESSING').length,
-          jobs_completed: jobs.filter((j) => j.status === 'COMPLETED').length,
-          jobs_failed: jobs.filter((j) => j.status === 'FAILED' || j.status === 'DEAD_LETTER').length,
+          jobs_pending: jobsPending,
+          jobs_processing: jobsProcessing,
+          jobs_completed: jobsCompleted,
+          jobs_failed: jobsFailed,
           successfully_analyzed: scoredSet.size,
           drafts_awaiting_review: drafts.filter((d) => d.approval_status === 'DRAFT' || d.approval_status === 'EDITED').length,
           follow_ups_due: fus.filter((f) => f.due_date <= today).length,
@@ -115,7 +157,7 @@ export async function GET() {
           date: today,
           headline: migrationRequired
             ? 'Apply Migration 003 in Supabase SQL Editor to activate persistent job queuing.'
-            : `${scoredSet.size} analyzed · ${contacts.filter((c) => !scoredSet.has(c.id)).length} waiting · ${jobs.filter((j) => j.status === 'FAILED' || j.status === 'DEAD_LETTER').length} failed · ${drafts.filter((d) => d.approval_status === 'DRAFT').length} drafts awaiting review`,
+            : `${scoredSet.size} analyzed · ${contacts.filter((c) => !scoredSet.has(c.id)).length} waiting · ${jobsFailed} failed · ${drafts.filter((d) => d.approval_status === 'DRAFT').length} drafts awaiting review`,
           active_model: `${aiStatus.active_provider} / ${aiStatus.gemini_model}`,
         },
       });
@@ -211,11 +253,15 @@ export async function POST(req: NextRequest) {
       }
       if (body.action === 'enqueue_unprocessed') {
         const [cRes, sRes] = await Promise.all([
-          supabase.from('contacts').select('id').eq('user_id', session.userId).is('archived_at', null),
-          supabase.from('opportunity_scores').select('contact_id').eq('user_id', session.userId).eq('is_latest', true),
+          fetchAllRows<{ id: string }>(() =>
+            supabase.from('contacts').select('id').eq('user_id', session.userId).is('archived_at', null).order('id', { ascending: true }),
+          ),
+          fetchAllRows<{ contact_id: string }>(() =>
+            supabase.from('opportunity_scores').select('contact_id').eq('user_id', session.userId).eq('is_latest', true).order('id', { ascending: true }),
+          ),
         ]);
-        const scored = new Set((sRes.data || []).map((s) => s.contact_id));
-        const targets = (cRes.data || []).filter((c) => !scored.has(c.id));
+        const scored = new Set(sRes.data.map((s) => s.contact_id));
+        const targets = cRes.data.filter((c) => !scored.has(c.id));
         const res = await sbEnqueueJobs(
           supabase,
           session.userId,
@@ -225,11 +271,15 @@ export async function POST(req: NextRequest) {
       }
       if (body.action === 'enqueue_missing_drafts') {
         const [sRes, dRes] = await Promise.all([
-          supabase.from('opportunity_scores').select('contact_id, outreach_priority, recommended_motion').eq('user_id', session.userId).eq('is_latest', true),
-          supabase.from('outreach_drafts').select('contact_id').eq('user_id', session.userId).eq('is_active', true),
+          fetchAllRows<{ contact_id: string; outreach_priority: string; recommended_motion: string }>(() =>
+            supabase.from('opportunity_scores').select('contact_id, outreach_priority, recommended_motion').eq('user_id', session.userId).eq('is_latest', true).order('id', { ascending: true }),
+          ),
+          fetchAllRows<{ contact_id: string }>(() =>
+            supabase.from('outreach_drafts').select('contact_id').eq('user_id', session.userId).eq('is_active', true).order('id', { ascending: true }),
+          ),
         ]);
-        const drafted = new Set((dRes.data || []).map((d) => d.contact_id));
-        const targets = (sRes.data || []).filter((s) => !drafted.has(s.contact_id) && s.recommended_motion !== 'skip' && (s.outreach_priority === 'High' || s.outreach_priority === 'Medium'));
+        const drafted = new Set(dRes.data.map((d) => d.contact_id));
+        const targets = sRes.data.filter((s) => !drafted.has(s.contact_id) && s.recommended_motion !== 'skip' && (s.outreach_priority === 'High' || s.outreach_priority === 'Medium'));
         const res = await sbEnqueueJobs(
           supabase,
           session.userId,

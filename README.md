@@ -38,7 +38,7 @@ NRI runs immediately with a persistent local file store (`./.nri-data/store.json
 Add to `.env.local`:
 ```env
 GEMINI_API_KEY=your_server_side_key
-NRI_GEMINI_MODEL=gemini-4-hydrogen
+NRI_GEMINI_MODEL=gemini-3.5-flash-lite
 ```
 NRI uses the `@google/genai` Interactions API with structured JSON schema output validated by Zod before saving.
 

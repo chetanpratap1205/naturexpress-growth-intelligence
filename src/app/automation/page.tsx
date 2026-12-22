@@ -17,6 +17,7 @@ import {
   Save,
 } from 'lucide-react';
 import { PageHeader } from '@/components/Badges';
+import { PilotCampaignsPanel } from '@/components/PilotCampaignsPanel';
 import type { AIAnalysisLogRecord, AutomationSettingsRecord, ProcessingJobRecord } from '@/lib/db/types';
 import { formatShortDate } from '@/lib/utils';
 
@@ -400,6 +401,9 @@ export default function AutomationPage() {
           </div>
         </form>
       </div>
+
+      {/* Pilot Campaigns & Funnel Tracking (Step 6) */}
+      <PilotCampaignsPanel onChanged={load} />
 
       {/* Job Queue Logs */}
       <section className="enterprise-card overflow-hidden">

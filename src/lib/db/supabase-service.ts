@@ -20,6 +20,8 @@ import {
   type WorkflowStatus,
 } from '@/lib/constants';
 import { isSupabaseConfigured } from '@/lib/db/supabase-config';
+import { fetchAllRows } from '@/lib/db/supabase-pagination';
+import { computeDailyTopOpportunities } from '@/lib/priority-engine';
 import type { ContactQueryOptions, ContactListResult } from '@/lib/db/service';
 import type {
   AIAnalysisLogRecord,
@@ -160,7 +162,7 @@ export async function sbGetOrCreatePreferences(
       'Founder building vertical SaaS products at NatureXpress: Doctor Diary (clinics), TaxoBrain (CA firms), and EUDR Compliance (exporters & agri supply chains).',
     default_language: 'en',
     ai_provider: 'gemini',
-    gemini_model: process.env.NRI_GEMINI_MODEL?.trim() || 'gemini-4-hydrogen',
+    gemini_model: process.env.NRI_GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
     openai_model: process.env.NRI_OPENAI_MODEL?.trim() || 'gpt-4o-mini',
     signature_line: 'Founder, NatureXpress',
     daily_outreach_target: 15,
@@ -222,26 +224,42 @@ async function sbLoadUserSnapshot(supabase: SupabaseClient, userId: string) {
     actRes,
     logsRes,
   ] = await Promise.all([
-    supabase.from('contacts').select('*').eq('user_id', userId).is('archived_at', null).order('created_at', { ascending: false }),
-    supabase.from('contact_classifications').select('*').eq('user_id', userId),
-    supabase.from('opportunity_scores').select('*').eq('user_id', userId).eq('is_latest', true),
-    supabase.from('outreach_drafts').select('*').eq('user_id', userId).eq('is_active', true),
-    supabase.from('conversations').select('*').eq('user_id', userId),
-    supabase.from('conversation_messages').select('*').eq('user_id', userId).order('sent_at', { ascending: true }),
-    supabase.from('follow_ups').select('*').eq('user_id', userId).order('due_date', { ascending: true }),
-    supabase.from('investor_profiles').select('*').eq('user_id', userId),
+    fetchAllRows<ContactRecord>(() =>
+      supabase.from('contacts').select('*').eq('user_id', userId).is('archived_at', null).order('created_at', { ascending: false }).order('id', { ascending: true }),
+    ),
+    fetchAllRows<ContactClassificationRecord>(() =>
+      supabase.from('contact_classifications').select('*').eq('user_id', userId).order('id', { ascending: true }),
+    ),
+    fetchAllRows<OpportunityScoreRecord>(() =>
+      supabase.from('opportunity_scores').select('*').eq('user_id', userId).eq('is_latest', true).order('id', { ascending: true }),
+    ),
+    fetchAllRows<OutreachDraftRecord>(() =>
+      supabase.from('outreach_drafts').select('*').eq('user_id', userId).eq('is_active', true).order('id', { ascending: true }),
+    ),
+    fetchAllRows<ConversationRecord>(() =>
+      supabase.from('conversations').select('*').eq('user_id', userId).order('id', { ascending: true }),
+    ),
+    fetchAllRows<ConversationMessageRecord>(() =>
+      supabase.from('conversation_messages').select('*').eq('user_id', userId).order('sent_at', { ascending: true }).order('id', { ascending: true }),
+    ),
+    fetchAllRows<FollowUpRecord>(() =>
+      supabase.from('follow_ups').select('*').eq('user_id', userId).order('due_date', { ascending: true }).order('id', { ascending: true }),
+    ),
+    fetchAllRows<InvestorProfileRecord>(() =>
+      supabase.from('investor_profiles').select('*').eq('user_id', userId).order('id', { ascending: true }),
+    ),
     supabase.from('outreach_activities').select('*').eq('user_id', userId).order('created_at', { ascending: false }).limit(25),
     supabase.from('ai_analysis_logs').select('*').eq('user_id', userId).order('created_at', { ascending: false }).limit(100),
   ]);
 
-  const contacts = (contactsRes.data || []) as ContactRecord[];
-  const classifications = (clsRes.data || []) as ContactClassificationRecord[];
-  const scores = (scoresRes.data || []) as OpportunityScoreRecord[];
-  const drafts = (draftsRes.data || []) as OutreachDraftRecord[];
-  const conversations = (convRes.data || []) as ConversationRecord[];
-  const messages = (msgsRes.data || []) as ConversationMessageRecord[];
-  const followUps = (fuRes.data || []) as FollowUpRecord[];
-  const investors = (invRes.data || []) as InvestorProfileRecord[];
+  const contacts = contactsRes.data;
+  const classifications = clsRes.data;
+  const scores = scoresRes.data;
+  const drafts = draftsRes.data;
+  const conversations = convRes.data;
+  const messages = msgsRes.data;
+  const followUps = fuRes.data;
+  const investors = invRes.data;
   const activities = (actRes.data || []) as OutreachActivityRecord[];
   const aiLogs = (logsRes.data || []) as AIAnalysisLogRecord[];
 
@@ -355,10 +373,27 @@ export async function sbGetDashboardData(supabase: SupabaseClient, userId: strin
 
   const productStats = PRODUCT_CATALOG.map((p) => {
     const cohort = enriched.filter((c) => c.latest_score?.recommended_product === p.name);
+    const researched = cohort.filter((c) => Boolean(c.last_researched_at)).length;
     const sent = cohort.filter((c) => ['MANUALLY_SENT', 'REPLIED', 'QUALIFIED', 'CONVERTED'].includes(c.workflow_status)).length;
+    const replies = cohort.filter((c) => ['REPLIED', 'QUALIFIED', 'CONVERTED'].includes(c.workflow_status)).length;
     const qualified = cohort.filter((c) => ['QUALIFIED', 'CONVERTED'].includes(c.workflow_status)).length;
-    const converted = cohort.filter((c) => c.workflow_status === 'CONVERTED').length;
-    return { product: p.name, prospects: cohort.length, sent, qualified, converted, conversion_rate_pct: sent > 0 ? Math.round((converted / sent) * 100) : 0 };
+    const meetings = cohort.filter((c) => c.meeting_scheduled).length;
+    const converted = cohort.filter((c) => c.workflow_status === 'CONVERTED' && !c.is_investor).length;
+    const revenueInr = cohort
+      .filter((c) => c.workflow_status === 'CONVERTED' && !c.is_investor)
+      .reduce((sum, c) => sum + Number(c.deal_value_inr || 0), 0);
+    return {
+      product: p.name,
+      prospects: cohort.length,
+      researched,
+      sent,
+      replies,
+      qualified,
+      meetings,
+      converted,
+      revenue_inr: Math.round(revenueInr),
+      conversion_rate_pct: sent > 0 ? Math.round((converted / sent) * 100) : 0,
+    };
   });
   const topProd = [...productStats].sort((a, b) => b.converted - a.converted || b.qualified - a.qualified)[0];
 
@@ -383,6 +418,11 @@ export async function sbGetDashboardData(supabase: SupabaseClient, userId: strin
 
   return {
     metrics,
+    daily_top_opportunities: computeDailyTopOpportunities({
+      contacts: enriched,
+      conversations,
+      limit: 12,
+    }),
     command_centre: {
       contact_today: eligible.slice(0, 10),
       top_ca_taxobrain: topCa,
@@ -528,12 +568,14 @@ export async function sbCreateContact(
   input: Partial<ParsedImportContact> & { full_name: string },
   options?: { allowDuplicateFlag?: boolean },
 ) {
-  const { data: existingData } = await supabase
-    .from('contacts')
-    .select('*')
-    .eq('user_id', userId)
-    .is('archived_at', null);
-  const existing = (existingData || []) as ContactRecord[];
+  const { data: existing } = await fetchAllRows<ContactRecord>(() =>
+    supabase
+      .from('contacts')
+      .select('*')
+      .eq('user_id', userId)
+      .is('archived_at', null)
+      .order('id', { ascending: true }),
+  );
   const dup = findDuplicateMatch(input, existing);
   if (dup && !options?.allowDuplicateFlag) {
     return { contact: dup.match, duplicate_of: dup.match, duplicate_reason: dup.reason };
@@ -602,8 +644,14 @@ export async function sbImportContactsCsv(
 ) {
   const parsed = parseLinkedInOrGenericCsv(csvText, options.source || 'linkedin_export');
   const duplicateStrategy = options.duplicateStrategy || 'skip';
-  const { data: existingData } = await supabase.from('contacts').select('*').eq('user_id', userId).is('archived_at', null);
-  const existing = (existingData || []) as ContactRecord[];
+  const { data: existing } = await fetchAllRows<ContactRecord>(() =>
+    supabase
+      .from('contacts')
+      .select('*')
+      .eq('user_id', userId)
+      .is('archived_at', null)
+      .order('id', { ascending: true }),
+  );
 
   let imported = 0;
   let skippedDuplicates = 0;
@@ -1061,8 +1109,15 @@ export async function sbAnalyzeConversation(
 }
 
 export async function sbRunDuplicateScan(supabase: SupabaseClient, userId: string) {
-  const { data } = await supabase.from('contacts').select('*').eq('user_id', userId).is('archived_at', null).order('created_at', { ascending: true });
-  const active = (data || []) as ContactRecord[];
+  const { data: active } = await fetchAllRows<ContactRecord>(() =>
+    supabase
+      .from('contacts')
+      .select('*')
+      .eq('user_id', userId)
+      .is('archived_at', null)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true }),
+  );
   const seenUrl = new Map<string, string>();
   const seenEmail = new Map<string, string>();
   const seenNc = new Map<string, string>();
