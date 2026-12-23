@@ -11,6 +11,10 @@ import type {
   ProductMatchRecord,
   ProductOpportunityName,
 } from '@/lib/db/types';
+import {
+  buildBaselineChannelDrafts,
+  buildBaselineConversionStrategy,
+} from '@/lib/ai/vertical-intelligence';
 import { clampScore } from '@/lib/utils';
 
 export function identifyMissingContactFields(contact: Partial<ContactRecord>): string[] {
@@ -236,36 +240,44 @@ export function enrichMessageOutput(
   contact: ContactRecord,
   score: OpportunityScoreRecord | null,
   msg: MessageGenerationOutput,
+  language: 'en' | 'hinglish' = 'en',
+  signature = 'Founder, NatureXpress',
 ): MessageGenerationOutput {
+  const conversionStrategy =
+    msg.conversion_strategy ?? buildBaselineConversionStrategy(contact, score);
+
+  const channelDrafts =
+    msg.channel_drafts ??
+    buildBaselineChannelDrafts({
+      contact,
+      strategy: conversionStrategy,
+      linkedinMessage: msg.recommended_message,
+      language,
+      signature,
+    });
+
   const evidence = (msg.supporting_evidence && msg.supporting_evidence.length > 0)
     ? msg.supporting_evidence
-    : [
-        contact.current_designation ? `Designation: ${contact.current_designation}` : null,
-        contact.company_name ? `Company: ${contact.company_name}` : null,
-        contact.location ? `Location: ${contact.location}` : null,
-        contact.existing_conversation_notes ? 'Prior conversation note referenced' : null,
-        score?.recommended_product ? `Matched product: ${score.recommended_product}` : null,
-      ].filter((x): x is string => Boolean(x));
+    : conversionStrategy.evidence_used.length > 0
+      ? conversionStrategy.evidence_used
+      : [
+          contact.current_designation ? `Designation: ${contact.current_designation}` : null,
+          contact.company_name ? `Company: ${contact.company_name}` : null,
+          contact.location ? `Location: ${contact.location}` : null,
+          contact.existing_conversation_notes ? 'Prior conversation note referenced' : null,
+          score?.recommended_product ? `Matched product: ${score.recommended_product}` : null,
+        ].filter((x): x is string => Boolean(x));
 
-  const potentialObjection =
-    msg.potential_objection ??
-    (score?.recommended_motion === 'investment'
-      ? 'May require clearer ARR/traction metrics or sector thesis alignment before engaging.'
-      : score?.recommended_motion === 'sales'
-        ? 'Already using a manual workflow or legacy tool; short on time to evaluate new software.'
-        : 'Unclear mutual value until audience overlap is confirmed.');
-
-  const suggestedNextStep =
-    msg.suggested_next_step ??
-    (score?.recommended_motion === 'investment'
-      ? 'Offer a brief 1-page overview or 15-min founder intro call only if they express interest.'
-      : 'If they reply positively, ask one qualifying question before proposing a quick walkthrough.');
+  const potentialObjection = msg.potential_objection ?? conversionStrategy.likely_objection;
+  const suggestedNextStep = msg.suggested_next_step ?? conversionStrategy.next_best_action;
 
   return {
     ...msg,
     supporting_evidence: evidence,
     potential_objection: potentialObjection,
     suggested_next_step: suggestedNextStep,
+    conversion_strategy: conversionStrategy,
+    channel_drafts: channelDrafts,
   };
 }
 

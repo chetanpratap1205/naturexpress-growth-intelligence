@@ -64,6 +64,30 @@ export function normalizeFullName(raw?: string | null): string {
     .trim();
 }
 
+const NAME_HONORIFIC_RE = /^(ca|dr|adv|cs|cma|prof|mr|ms|mrs|shri|smt|er)\.?$/i;
+
+/**
+ * Returns a clean first name suitable for human salutations (e.g. "CA Bhumi Savaliya" -> "Bhumi",
+ * "Dr. Ananya Rao" -> "Ananya"). Never returns a bare title like "CA" or "Dr".
+ */
+export function getSalutationFirstName(fullName?: string | null, firstName?: string | null): string {
+  const fromFirst = (firstName || '').trim();
+  if (fromFirst && !NAME_HONORIFIC_RE.test(fromFirst)) {
+    return fromFirst;
+  }
+  const tokens = (fullName || '')
+    .replace(/[,|•·]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  for (const tok of tokens) {
+    if (!NAME_HONORIFIC_RE.test(tok) && tok.length >= 2) {
+      return tok;
+    }
+  }
+  return fromFirst || tokens[0] || 'there';
+}
+
 export function sha256Short(input: string): string {
   return createHash('sha256').update(input).digest('hex').slice(0, 16);
 }

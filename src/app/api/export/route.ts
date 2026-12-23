@@ -70,15 +70,31 @@ export async function DELETE(req: NextRequest) {
     }
     if (isSupabaseConfigured()) {
       const supabase = await createSupabaseServerClient();
-      await Promise.all([
-        supabase.from('contacts').delete().eq('user_id', session.userId),
-        supabase.from('companies').delete().eq('user_id', session.userId),
-        supabase.from('outreach_activities').delete().eq('user_id', session.userId),
-        supabase.from('ai_analysis_logs').delete().eq('user_id', session.userId),
-      ]);
+      const orderedTables = [
+        'processing_jobs',
+        'campaigns',
+        'target_accounts',
+        'industry_triggers',
+        'contacts',
+        'companies',
+        'outreach_activities',
+        'ai_analysis_logs',
+        'automation_settings',
+      ];
+      for (const table of orderedTables) {
+        const { error } = await supabase.from(table).delete().eq('user_id', session.userId);
+        if (error) {
+          const isMissingTable =
+            error.code === 'PGRST205' ||
+            /relation .* does not exist|could not find the table/i.test(error.message);
+          if (!isMissingTable) {
+            throw new Error(`Failed to purge ${table}: ${error.message}`);
+          }
+        }
+      }
       return NextResponse.json({ purged: true });
     }
     purgeUserData(session.userId);
     return NextResponse.json({ purged: true });
-  });
+  }, req);
 }

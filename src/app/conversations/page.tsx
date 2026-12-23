@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { MessageSquareText, Copy, Check, ArrowRight, AlertTriangle, Ban, Clock } from 'lucide-react';
 import { PageHeader, StatusBadge } from '@/components/Badges';
 import type { ConversationMessageRecord, ConversationRecord } from '@/lib/db/types';
@@ -19,6 +20,7 @@ interface Thread extends ConversationRecord {
 }
 
 export default function ConversationsPage() {
+  const router = useRouter();
   const [threads, setThreads] = useState<Thread[]>([]);
   const [loading, setLoading] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -28,7 +30,7 @@ export default function ConversationsPage() {
     try {
       const res = await fetch('/api/conversations', { cache: 'no-store' });
       if (res.status === 401) {
-        window.location.href = '/login';
+        router.push('/login');
         return;
       }
       const data = await res.json();
@@ -36,10 +38,13 @@ export default function ConversationsPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [router]);
 
   useEffect(() => {
-    load();
+    const t = setTimeout(() => {
+      void load();
+    }, 0);
+    return () => clearTimeout(t);
   }, [load]);
 
   async function copy(id: string, text: string) {

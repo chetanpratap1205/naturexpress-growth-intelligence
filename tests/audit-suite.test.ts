@@ -354,8 +354,10 @@ Asha,Verma,https://linkedin.com/in/asha-2,asha2@clinic.in,Verma Clinic,Founder,1
     const sampleDocId = imp.created_ids[0];
     const sampleInvId = imp.created_ids[99];
     const draft = await generateDraftForContact(USER_A, sampleDocId, { language: 'en' });
-    expect(draft?.draft.quality_gate?.passed).toBe(true);
-    expect(draft?.contact.workflow_status).toBe('MESSAGE_READY');
+    expect(draft?.draft.is_fallback).toBe(true);
+    expect(draft?.draft.quality_gate?.passed).toBe(false);
+    expect(draft?.draft.quality_gate?.score).toBeLessThanOrEqual(45);
+    expect(draft?.contact.workflow_status).toBe('ANALYZED');
 
     // Simulate reply + investor meeting
     await analyzeInboundConversation(USER_A, sampleInvId, {

@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   CheckCircle2,
   AlertTriangle,
@@ -34,6 +35,7 @@ interface SettingsPayload {
 }
 
 export default function SettingsPage() {
+  const router = useRouter();
   const [data, setData] = useState<SettingsPayload | null>(null);
   const [prefs, setPrefs] = useState<Partial<UserPreferencesRecord>>({});
   const [saving, setSaving] = useState(false);
@@ -42,16 +44,19 @@ export default function SettingsPage() {
   const load = useCallback(async () => {
     const res = await fetch('/api/settings', { cache: 'no-store' });
     if (res.status === 401) {
-      window.location.href = '/login';
+      router.push('/login');
       return;
     }
     const json: SettingsPayload = await res.json();
     setData(json);
     setPrefs(json.preferences);
-  }, []);
+  }, [router]);
 
   useEffect(() => {
-    load();
+    const t = setTimeout(() => {
+      void load();
+    }, 0);
+    return () => clearTimeout(t);
   }, [load]);
 
   async function savePrefs(e: React.FormEvent) {

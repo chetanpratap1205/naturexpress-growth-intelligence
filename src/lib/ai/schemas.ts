@@ -128,6 +128,46 @@ export const messageGenerationOutputSchema = z.object({
   supporting_evidence: z.array(z.string().max(240)).max(6).optional(),
   potential_objection: z.string().max(300).nullable().optional(),
   suggested_next_step: z.string().max(300).nullable().optional(),
+  conversion_strategy: z
+    .object({
+      vertical: z.enum(['taxobrain', 'doctor-diary', 'eudr-compliance', 'investment', 'general']),
+      angle_id: z.string().max(80),
+      angle_label: z.string().max(120),
+      persuasion_dimension: z.enum([
+        'financial_pain',
+        'risk_exposure',
+        'opportunity_cost',
+        'competitive_pressure',
+        'regulatory_urgency',
+        'status_quo_cost',
+        'desired_future',
+      ]),
+      problem_hypothesis: z.string().max(400),
+      evidence_tier: z.enum([
+        'verified_fact',
+        'evidence_backed_inference',
+        'unverified_hypothesis',
+        'unknown',
+      ]),
+      evidence_used: z.array(z.string().max(200)).max(6),
+      unknowns_to_verify: z.array(z.string().max(200)).max(6),
+      why_now_trigger: z.string().max(300),
+      cost_of_inaction_framing: z.string().max(300),
+      likely_objection: z.string().max(300),
+      recommended_cta: z.string().max(260),
+      next_best_action: z.string().max(300),
+    })
+    .nullable()
+    .optional(),
+  channel_drafts: z
+    .object({
+      linkedin_manual: z.string().max(1200),
+      whatsapp: z.string().max(1200),
+      email: z.string().max(1800),
+      call: z.string().max(1200),
+    })
+    .nullable()
+    .optional(),
   guardrail_check: z.object({
     no_invented_shared_experience: z.boolean(),
     no_excessive_flattery: z.boolean(),
@@ -576,5 +616,82 @@ export const CONTACT_RESEARCH_JSON_SCHEMA = {
     'missing_information',
     'insufficient_info',
     'confidence_level',
+  ],
+};
+
+export const extractedPostSchema = z.object({
+  topic: z.string().min(2).max(120),
+  summary: z.string().min(5).max(320),
+  date_label: z.string().max(40).nullable(),
+  hook_angle: z.string().min(5).max(220),
+});
+
+export const profileExtractionOutputSchema = z.object({
+  full_name: z.string().max(160).nullable(),
+  headline: z.string().max(260).nullable(),
+  current_designation: z.string().max(200).nullable(),
+  company_name: z.string().max(200).nullable(),
+  industry: z.string().max(120).nullable(),
+  location: z.string().max(160).nullable(),
+  linkedin_url: z.string().max(400).nullable(),
+  email: z.string().max(200).nullable(),
+  professional_background: z.string().max(2800).nullable(),
+  relevant_experience: z.string().max(1900).nullable(),
+  recent_posts: z.array(extractedPostSchema).max(5),
+  post_hooks: z.array(z.string().max(260)).max(3),
+  missing_fields: z.array(z.string().max(120)).max(10),
+  source_warnings: z.array(z.string().max(260)).max(6),
+  extraction_confidence: z.enum(CONFIDENCE_LEVELS),
+});
+
+export type ProfileExtractionOutput = z.infer<typeof profileExtractionOutputSchema>;
+
+export const PROFILE_EXTRACTION_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    full_name: { type: ['string', 'null'] },
+    headline: { type: ['string', 'null'] },
+    current_designation: { type: ['string', 'null'] },
+    company_name: { type: ['string', 'null'] },
+    industry: { type: ['string', 'null'] },
+    location: { type: ['string', 'null'] },
+    linkedin_url: { type: ['string', 'null'] },
+    email: { type: ['string', 'null'] },
+    professional_background: { type: ['string', 'null'] },
+    relevant_experience: { type: ['string', 'null'] },
+    recent_posts: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          topic: { type: 'string' },
+          summary: { type: 'string' },
+          date_label: { type: ['string', 'null'] },
+          hook_angle: { type: 'string' },
+        },
+        required: ['topic', 'summary', 'date_label', 'hook_angle'],
+      },
+    },
+    post_hooks: { type: 'array', items: { type: 'string' } },
+    missing_fields: { type: 'array', items: { type: 'string' } },
+    source_warnings: { type: 'array', items: { type: 'string' } },
+    extraction_confidence: { type: 'string', enum: [...CONFIDENCE_LEVELS] },
+  },
+  required: [
+    'full_name',
+    'headline',
+    'current_designation',
+    'company_name',
+    'industry',
+    'location',
+    'linkedin_url',
+    'email',
+    'professional_background',
+    'relevant_experience',
+    'recent_posts',
+    'post_hooks',
+    'missing_fields',
+    'source_warnings',
+    'extraction_confidence',
   ],
 };

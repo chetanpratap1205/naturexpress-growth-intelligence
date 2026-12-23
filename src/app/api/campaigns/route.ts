@@ -64,7 +64,7 @@ export async function POST(req: NextRequest) {
       supabase,
     });
     return NextResponse.json(res, { status: 201 });
-  });
+  }, req);
 }
 
 export async function PATCH(req: NextRequest) {
@@ -79,5 +79,5 @@ export async function PATCH(req: NextRequest) {
     });
     if (!updated) return NextResponse.json({ error: 'Campaign not found' }, { status: 404 });
     return NextResponse.json({ campaign: updated });
-  });
+  }, req);
 }

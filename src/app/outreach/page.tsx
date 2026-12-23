@@ -306,13 +306,28 @@ export default function OutreachPage() {
         title="Outreach Workspace (Copilot Inbox)"
         subtitle="Priority-ranked approval inbox with public research evidence, manual LinkedIn handoff, context paste, and 1-click follow-up scheduling."
         actions={
-          <button
-            onClick={() => load()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            Refresh
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/playbook"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
+            >
+              Playbook
+            </Link>
+            <Link
+              href="/quick-paste"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Quick Paste
+            </Link>
+            <button
+              onClick={() => load()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Refresh
+            </button>
+          </div>
         }
       />
 

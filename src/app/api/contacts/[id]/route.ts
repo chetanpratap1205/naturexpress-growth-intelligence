@@ -124,11 +124,11 @@ export async function PATCH(
     });
     writeLocalStore(state);
     return NextResponse.json({ contact });
-  });
+  }, req);
 }
 
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
   return withAuth(async (session) => {
@@ -160,5 +160,5 @@ export async function DELETE(
     recordActivity(state, uid, { contact_id: null, activity_type: 'contact_deleted', description: `Permanently deleted contact ${removed.full_name}.` });
     writeLocalStore(state);
     return NextResponse.json({ deleted: true, id });
-  });
+  }, req);
 }

@@ -16,8 +16,10 @@ import {
   ShieldCheck,
   AlertTriangle,
   Landmark,
+  Zap,
 } from 'lucide-react';
 import { AiSourceBadge, ConfidenceBadge, PriorityBadge, ProvenanceTag, ScoreBar, StatusBadge } from '@/components/Badges';
+import { QuickPasteWorkbench } from '@/components/QuickPasteWorkbench';
 import {
   INVESTOR_STAGE_STATUSES,
   INVESTOR_TYPES,
@@ -65,13 +67,16 @@ export default function ContactDetailPage({
 
   const [fuTitle, setFuTitle] = useState('');
   const [fuDate, setFuDate] = useState(todayDateStr());
+  const [showQuickPaste, setShowQuickPaste] = useState(false);
+  const [dealValueDraft, setDealValueDraft] = useState('');
+  const [meetingDraft, setMeetingDraft] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch(`/api/contacts/${id}`, { cache: 'no-store' });
       if (res.status === 401) {
-        window.location.href = '/login';
+        router.push('/login');
         return;
       }
       if (res.status === 404) {
@@ -82,13 +87,18 @@ export default function ContactDetailPage({
       setData(json);
       setEditedMessage(json.contact.active_draft?.recommended_message || '');
       setNotesDraft(json.contact.existing_conversation_notes || '');
+      setDealValueDraft(json.contact.deal_value_inr != null ? String(json.contact.deal_value_inr) : '');
+      setMeetingDraft(Boolean(json.contact.meeting_scheduled));
     } finally {
       setLoading(false);
     }
-  }, [id]);
+  }, [id, router]);
 
   useEffect(() => {
-    load();
+    const t = setTimeout(() => {
+      void load();
+    }, 0);
+    return () => clearTimeout(t);
   }, [load]);
 
   async function copyText(text: string, key: string) {
@@ -180,12 +190,17 @@ export default function ContactDetailPage({
 
   async function saveNotes() {
     setBusy('notes');
+    const numericDeal = dealValueDraft.trim() ? Number(dealValueDraft.replace(/,/g, '')) : null;
     await fetch(`/api/contacts/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ existing_conversation_notes: notesDraft }),
+      body: JSON.stringify({
+        existing_conversation_notes: notesDraft,
+        deal_value_inr: numericDeal !== null && Number.isFinite(numericDeal) && numericDeal >= 0 ? numericDeal : null,
+        meeting_scheduled: meetingDraft,
+      }),
     });
-    setNotice('Notes saved. Re-run classification to refresh scores with updated context.');
+    setNotice('Notes, deal value & meeting status saved.');
     setBusy(null);
     await load();
   }
@@ -310,6 +325,14 @@ export default function ContactDetailPage({
             </a>
           )}
           <button
+            type="button"
+            onClick={() => setShowQuickPaste((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-semibold text-blue-700"
+          >
+            <Zap className="h-3.5 w-3.5" />
+            {showQuickPaste ? 'Hide Quick Paste' : 'Quick Paste Profile'}
+          </button>
+          <button
             onClick={classify}
             disabled={busy === 'classify'}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 text-white text-xs font-semibold"
@@ -331,6 +354,28 @@ export default function ContactDetailPage({
         <div className="p-3 rounded-md bg-blue-50 border border-blue-200 text-xs text-blue-900 flex items-center gap-2">
           <ShieldCheck className="h-4 w-4 shrink-0 text-blue-700" />
           <span>{notice}</span>
+        </div>
+      )}
+
+      {showQuickPaste && (
+        <div className="rounded-lg border border-blue-200 bg-blue-50/30 p-3 space-y-2">
+          <div className="text-xs text-blue-900 font-medium">
+            Paste {c.full_name}&rsquo;s raw LinkedIn profile text (Ctrl+A → Copy) to extract role, company, experience &amp; posts, re-classify, and draft a personalized message.
+          </div>
+          <QuickPasteWorkbench
+            key={c.id}
+            compact
+            initialContact={{
+              id: c.id,
+              full_name: c.full_name,
+              linkedin_url: c.linkedin_url,
+              company_name: c.company_name,
+              current_designation: c.current_designation,
+            }}
+            onCompleted={() => {
+              void load();
+            }}
+          />
         </div>
       )}
 
@@ -389,12 +434,37 @@ export default function ContactDetailPage({
                 placeholder="Add verified context or past interaction notes..."
                 className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs focus:outline-none focus:border-blue-600"
               />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Deal Value (₹ INR — counts toward ₹10L when Converted)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1000}
+                    value={dealValueDraft}
+                    onChange={(e) => setDealValueDraft(e.target.value)}
+                    placeholder="e.g., 150000"
+                    className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+                <label className="flex items-center gap-2 pt-5 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={meetingDraft}
+                    onChange={(e) => setMeetingDraft(e.target.checked)}
+                    className="rounded border-slate-300 text-blue-600"
+                  />
+                  Meeting / Live Demo Scheduled
+                </label>
+              </div>
               <button
                 onClick={saveNotes}
                 disabled={busy === 'notes'}
                 className="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
               >
-                {busy === 'notes' ? 'Saving...' : 'Save Notes'}
+                {busy === 'notes' ? 'Saving...' : 'Save Notes & Deal'}
               </button>
             </div>
           </div>

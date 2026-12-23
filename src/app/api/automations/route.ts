@@ -188,5 +188,5 @@ export async function POST(req: NextRequest) {
     }
 
     return NextResponse.json({ error: 'Unknown automation job' }, { status: 400 });
-  });
+  }, req);
 }

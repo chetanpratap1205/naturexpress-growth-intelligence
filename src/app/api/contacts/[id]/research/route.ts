@@ -14,7 +14,7 @@ import { todayDateStr } from '@/lib/utils';
 const postSchema = z.object({
   mode: z.enum(['run_now', 'enqueue']).default('run_now'),
   product_focus: z.string().max(120).optional(),
-  user_supplied_notes: z.string().max(3000).optional(),
+  user_supplied_notes: z.string().max(25000).optional(),
 });
 
 export async function GET(
@@ -88,5 +88,5 @@ export async function POST(
       meta: result.meta,
       migration_required: Boolean(result.migrationRequired),
     });
-  });
+  }, req);
 }

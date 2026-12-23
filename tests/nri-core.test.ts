@@ -116,7 +116,10 @@ describe('All 4 Business Verticals Classification, Messaging, Conversation & Met
     expect(msgEn?.draft.strategies.relationship_first.length).toBeGreaterThan(20);
     expect(msgEn?.draft.strategies.business_opportunity.length).toBeGreaterThan(20);
     expect(msgEn?.draft.strategies.direct_collaboration.length).toBeGreaterThan(20);
-    expect(msgEn?.contact.workflow_status).toBe('MESSAGE_READY');
+    expect(msgEn?.draft.is_fallback).toBe(true);
+    expect(msgEn?.draft.quality_gate?.passed).toBe(false);
+    expect(msgEn?.draft.quality_gate?.score).toBeLessThanOrEqual(45);
+    expect(msgEn?.contact.workflow_status).toBe('ANALYZED');
     expect(msgInv?.draft.motion).toBe('investment');
 
     // Conversation intelligence (multi-turn reply with meeting intent)

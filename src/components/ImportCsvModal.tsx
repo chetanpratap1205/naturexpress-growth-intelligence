@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { Upload, X, FileSpreadsheet, AlertCircle, CheckCircle2, Download } from 'lucide-react';
 
 interface ImportResult {
@@ -146,8 +147,17 @@ export function ImportCsvModal({
 
         <div className="p-5 overflow-y-auto space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-md p-3">
-            <div className="text-xs text-slate-600">
-              Export from LinkedIn: <strong>Settings → Data Privacy → Get a copy of your data → Connections</strong>
+            <div className="text-xs text-slate-600 space-y-1">
+              <div>
+                Export from LinkedIn: <strong>Settings → Data Privacy → Get a copy of your data → Connections</strong>
+              </div>
+              <div className="text-[11px] text-amber-800">
+                Note: Since Dec 20, 2026, LinkedIn&rsquo;s <code>Connections.csv</code> only includes Name, URL &amp; Connected On (no role/company/email). Enrich high-priority contacts in seconds using{' '}
+                <Link href="/quick-paste" onClick={onClose} className="font-semibold text-blue-700 underline">
+                  Quick Paste
+                </Link>
+                .
+              </div>
             </div>
             <button
               type="button"

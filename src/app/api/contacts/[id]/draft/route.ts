@@ -49,7 +49,7 @@ export async function POST(
         });
     if (!result) return NextResponse.json({ error: 'Contact not found' }, { status: 404 });
     return NextResponse.json(result);
-  });
+  }, req);
 }
 
 export async function PATCH(
@@ -283,5 +283,5 @@ export async function PATCH(
     });
     writeLocalStore(state);
     return NextResponse.json({ draft, contact, quality_gate: qg, follow_up: followUpCreated });
-  });
+  }, req);
 }

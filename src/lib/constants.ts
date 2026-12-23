@@ -129,9 +129,9 @@ export const PRODUCT_CATALOG = [
     shortName: 'Doctor Diary',
     domain: 'doctor.naturexpress.in',
     category: 'Doctor Diary Sales' as OpportunityCategory,
-    tagline: 'Clinic management and growth platform',
+    tagline: 'White-label Digital Clinic OS (0% commission)',
     description:
-      'Clinic management and growth SaaS built for independent doctors, clinic owners, healthcare entrepreneurs, hospital administrators, and healthcare consultants.',
+      'Custom-branded clinic booking PWA, live TV queue, QR print kit, digital/PDF Rx, billing, and GMB review booster — run end-to-end by NatureXpress for polyclinics, specialty chains, OPD hospitals, and pharma partners.',
     target_audience: [
       'Independent doctors',
       'Clinic owners',
@@ -152,9 +152,9 @@ export const PRODUCT_CATALOG = [
     shortName: 'TaxoBrain',
     domain: 'ca.naturexpress.in',
     category: 'TaxoBrain Sales' as OpportunityCategory,
-    tagline: 'SaaS platform for CA firms',
+    tagline: 'White-label CA Practice OS & Client PWA',
     description:
-      'Practice intelligence and workflow SaaS designed for Chartered Accountants, CA firm partners, managing partners, tax professionals, and accounting firms.',
+      'Dedicated firm-branded practice cockpit and installable client portal covering GSTR-2B reconciliation, Tax Audit 3CD, Schedule III/CARO, Bank Audit, Tally Connector, and Pay-to-Release fee control — managed by NatureXpress.',
     target_audience: [
       'Chartered Accountants',
       'CA firm partners',
@@ -175,9 +175,9 @@ export const PRODUCT_CATALOG = [
     shortName: 'EUDR',
     domain: 'eudr.naturexpress.in',
     category: 'EUDR Sales' as OpportunityCategory,
-    tagline: 'Technology platform for EU Deforestation Regulation compliance',
+    tagline: 'White-label EUDR traceability & EU Buyer Passport',
     description:
-      'Compliance, due diligence, and supply-chain traceability platform for exporters, coffee traders, agricultural businesses, commodity traders, sustainability consultants, and EU importers.',
+      'Custom-branded EU Deforestation Regulation (2023/1115) platform with Sentinel-2/SAR agroforestry checks, farm polygon registry, Supplier & Kisan Passports, EU Buyer Passport, and TRACES-NT SOAP XML bridge — managed by NatureXpress.',
     target_audience: [
       'Exporters',
       'Coffee traders',

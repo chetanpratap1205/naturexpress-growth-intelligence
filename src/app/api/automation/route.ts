@@ -229,7 +229,7 @@ export async function PATCH(req: NextRequest) {
     }
     const updated = updateLocalAutomationSettings(session.userId, patch);
     return NextResponse.json({ settings: updated });
-  });
+  }, req);
 }
 
 export async function POST(req: NextRequest) {
@@ -329,5 +329,5 @@ export async function POST(req: NextRequest) {
       );
     }
     return NextResponse.json({ error: 'Unknown action' }, { status: 400 });
-  });
+  }, req);
 }

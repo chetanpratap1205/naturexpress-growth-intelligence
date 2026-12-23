@@ -80,5 +80,5 @@ export async function PATCH(req: NextRequest) {
     }
     const prefs = updatePreferences(session.userId, patch);
     return NextResponse.json({ preferences: prefs });
-  });
+  }, req);
 }

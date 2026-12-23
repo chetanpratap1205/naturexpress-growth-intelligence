@@ -14,6 +14,11 @@ import {
   generateMessageWithRulesBaseline,
 } from '@/lib/ai/rules-baseline';
 import {
+  extractProfileDeterministic,
+  stripLinkedInChrome,
+  type CleanedPasteResult,
+} from '@/lib/ai/linkedin-paste-cleaner';
+import {
   CLASSIFICATION_JSON_SCHEMA,
   classificationOutputSchema,
   CONTACT_RESEARCH_JSON_SCHEMA,
@@ -22,12 +27,15 @@ import {
   conversationAnalysisOutputSchema,
   MESSAGE_GENERATION_JSON_SCHEMA,
   messageGenerationOutputSchema,
+  PROFILE_EXTRACTION_JSON_SCHEMA,
+  profileExtractionOutputSchema,
   TARGET_ACCOUNT_DISCOVERY_JSON_SCHEMA,
   targetAccountDiscoveryOutputSchema,
   type ClassificationOutput,
   type ContactResearchOutput,
   type ConversationAnalysisOutput,
   type MessageGenerationOutput,
+  type ProfileExtractionOutput,
   type TargetAccountDiscoveryOutput,
 } from '@/lib/ai/schemas';
 import type { MessageStrategy } from '@/lib/constants';
@@ -38,6 +46,10 @@ import type {
   ProductOpportunityName,
   UserPreferencesRecord,
 } from '@/lib/db/types';
+import {
+  getVerticalIntelligencePromptBlock,
+  resolveVerticalEngineId,
+} from '@/lib/ai/vertical-intelligence';
 import { sha256Short } from '@/lib/utils';
 
 export type AIProviderName = 'gemini' | 'openai' | 'rules_baseline';
@@ -73,8 +85,8 @@ interface UsageInfo {
   thoughtTokensActual: number | null;
 }
 
-const REQUEST_TIMEOUT_MS = 28_000;
-const MAX_RETRIES = 2;
+const REQUEST_TIMEOUT_MS = 22_000;
+const MAX_RETRIES = 1;
 
 export const MODEL_PRICING_PER_1M_USD: Record<string, { input: number; output: number }> = {
   'gemini-4-hydrogen': { input: 1.5, output: 7.5 },
@@ -182,16 +194,17 @@ function safeJsonParse(raw: string): unknown {
   return JSON.parse(cleaned);
 }
 
-function extractGeminiUsage(interaction: unknown): UsageInfo {
-  const usage = (interaction as { usage?: Record<string, unknown> })?.usage;
-  if (!usage || typeof usage !== 'object') {
+function extractGeminiUsage(response: unknown): UsageInfo {
+  const usage = (response as { usageMetadata?: Record<string, unknown>; usage?: Record<string, unknown> });
+  const meta = usage?.usageMetadata || usage?.usage;
+  if (!meta || typeof meta !== 'object') {
     return { inputTokensActual: null, outputTokensActual: null, thoughtTokensActual: null };
   }
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
   return {
-    inputTokensActual: num(usage.total_input_tokens),
-    outputTokensActual: num(usage.total_output_tokens),
-    thoughtTokensActual: num(usage.total_thought_tokens),
+    inputTokensActual: num(meta.promptTokenCount ?? meta.total_input_tokens),
+    outputTokensActual: num(meta.candidatesTokenCount ?? meta.total_output_tokens),
+    thoughtTokensActual: num(meta.thoughtsTokenCount ?? meta.total_thought_tokens),
   };
 }
 
@@ -217,43 +230,40 @@ async function callGeminiStructured<T>(params: {
     try {
       const result = await withTimeoutAndRetry(
         async () => {
-          const timeoutForModel = modelName === 'gemini-3.5-flash-lite' ? REQUEST_TIMEOUT_MS : 18_000;
-          const requestBody: Record<string, unknown> = {
-            model: modelName,
-            system_instruction: params.systemInstruction,
-            input: params.userPrompt,
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema: params.jsonSchema,
-            },
-            store: false,
+          const timeoutForModel = params.useGoogleSearch ? 35_000 : REQUEST_TIMEOUT_MS;
+          const schemaHint = `\n\nReturn ONLY valid JSON conforming to this schema:\n${JSON.stringify(params.jsonSchema)}`;
+          const config: Record<string, unknown> = {
+            systemInstruction: params.systemInstruction + schemaHint,
+            responseMimeType: 'application/json',
+            temperature: 0.25,
           };
           if (params.useGoogleSearch) {
-            requestBody.tools = [{ type: 'google_search' }];
-          } else if (modelName.startsWith('gemini-4')) {
-            requestBody.generation_config = { thinking_level: 'low' };
+            config.tools = [{ googleSearch: {} }];
           }
 
-          const interaction = await Promise.race([
-            client.interactions.create(requestBody as Parameters<typeof client.interactions.create>[0]),
+          const response = await Promise.race([
+            client.models.generateContent({
+              model: modelName,
+              contents: params.userPrompt,
+              config: config as Parameters<typeof client.models.generateContent>[0]['config'],
+            }),
             new Promise<never>((_, reject) =>
               setTimeout(() => reject(new Error(`AI request timed out after ${timeoutForModel}ms on ${modelName}`)), timeoutForModel),
             ),
           ]);
 
-          const rawText = (interaction as { output_text?: string }).output_text;
+          const rawText = (response as { text?: string }).text;
           if (!rawText) {
-            throw new Error(`Gemini API (${modelName}) returned empty output_text`);
+            throw new Error(`Gemini API (${modelName}) returned empty text`);
           }
           return {
             parsed: params.validate(safeJsonParse(rawText)),
             rawOutput: rawText,
             usedModel: modelName,
-            usage: extractGeminiUsage(interaction),
+            usage: extractGeminiUsage(response),
           };
         },
-        REQUEST_TIMEOUT_MS,
+        params.useGoogleSearch ? 35_000 : REQUEST_TIMEOUT_MS,
         modelName === params.model && candidates.length > 1 ? 0 : 1,
       );
       return result;
@@ -509,6 +519,7 @@ export async function runMessageGeneration(params: {
   customContext?: string;
   preferredStrategy?: MessageStrategy;
   previousOutbound?: ConversationMessageRecord[];
+  learningMemoryBlock?: string;
   strictNoFallback?: boolean;
 }): Promise<AIResult<MessageGenerationOutput>> {
   const start = Date.now();
@@ -543,6 +554,10 @@ export async function runMessageGeneration(params: {
         ? params.prefs.openai_model || model
         : model;
 
+  const sig = params.prefs.signature_line?.trim() || params.prefs.founder_name || 'Founder, NatureXpress';
+  const verticalId = resolveVerticalEngineId(params.score, params.contact);
+  const verticalBlock = getVerticalIntelligencePromptBlock(verticalId);
+
   if (provider === 'rules_baseline') {
     if (params.strictNoFallback) {
       throw new Error('Strict AI mode enabled, but no Gemini or OpenAI API key is active.');
@@ -557,6 +572,8 @@ export async function runMessageGeneration(params: {
         params.language,
         params.preferredStrategy,
       ),
+      params.language,
+      sig,
     );
     return {
       data,
@@ -571,11 +588,11 @@ export async function runMessageGeneration(params: {
     };
   }
 
-  const userPrompt = `Draft 3 distinct LinkedIn outreach strategies (relationship_first, business_opportunity, direct_collaboration) plus supporting_evidence, potential_objection, and suggested_next_step. ${
+  const userPrompt = `Draft 3 distinct blind-spot-led LinkedIn outreach strategies (relationship_first, business_opportunity, direct_collaboration) plus supporting_evidence, potential_objection, and suggested_next_step. ${
     params.preferredStrategy ? `Prefer and select "${params.preferredStrategy}".` : 'Select the best one.'
-  } Never repeat previous_outbound_messages. Language: ${
+  } Never repeat previous_outbound_messages. Never greet with a bare honorific like "Hi CA,". Language: ${
     params.language === 'hinglish' ? 'Natural professional Hindi-English (Hinglish)' : 'Crisp professional English'
-  }.\n\nCONTEXT:\n${serialized}`;
+  }.\n\n${verticalBlock}${params.learningMemoryBlock ? `\n\n${params.learningMemoryBlock}` : ''}\n\nCONTEXT:\n${serialized}`;
   const inTok = estimateTokens(promptDef.systemPrompt + userPrompt);
 
   try {
@@ -595,7 +612,7 @@ export async function runMessageGeneration(params: {
             validate: (v) => messageGenerationOutputSchema.parse(v),
           });
     const outTok = estimateTokens(res.rawOutput);
-    const enriched = enrichMessageOutput(params.contact, params.score, res.parsed);
+    const enriched = enrichMessageOutput(params.contact, params.score, res.parsed, params.language, sig);
 
     return {
       data: enriched,
@@ -625,6 +642,8 @@ export async function runMessageGeneration(params: {
         params.language,
         params.preferredStrategy,
       ),
+      params.language,
+      sig,
     );
     return {
       data: fallback,
@@ -1002,6 +1021,162 @@ export async function runContactPublicResearch(params: {
         inTokEst: inTok,
         inputHash,
         errorMessage: err instanceof Error ? err.message : 'Contact research failed',
+      }),
+    };
+  }
+}
+
+export async function runLinkedInProfileExtraction(params: {
+  rawProfileText: string;
+  rawPostsText?: string | null;
+  explicitName?: string | null;
+  explicitUrl?: string | null;
+  prefs?: Pick<UserPreferencesRecord, 'ai_provider' | 'gemini_model' | 'openai_model'>;
+}): Promise<
+  AIResult<ProfileExtractionOutput> & {
+    cleaned_profile: CleanedPasteResult;
+    cleaned_posts: CleanedPasteResult | null;
+  }
+> {
+  const start = Date.now();
+  const promptDef = PROMPT_REGISTRY['linkedin-profile-extract'];
+
+  const cleanedProfile = stripLinkedInChrome(params.rawProfileText, 24000);
+  const cleanedPosts = params.rawPostsText?.trim()
+    ? stripLinkedInChrome(params.rawPostsText, 12000)
+    : null;
+
+  const inputHash = sha256Short(
+    `${params.explicitName || ''}|${params.explicitUrl || ''}|${cleanedProfile.cleaned_text}|${cleanedPosts?.cleaned_text || ''}`,
+  );
+  const { provider, model } = resolveProvider(params.prefs?.ai_provider);
+  const activeModel =
+    provider === 'gemini'
+      ? params.prefs?.gemini_model || model
+      : provider === 'openai'
+        ? params.prefs?.openai_model || model
+        : model;
+
+  const baselineExtract = () =>
+    extractProfileDeterministic({
+      cleanedProfile,
+      cleanedPosts,
+      explicitName: params.explicitName,
+      explicitUrl: params.explicitUrl,
+    });
+
+  if (provider === 'rules_baseline' || cleanedProfile.cleaned_text.length < 20) {
+    const data = baselineExtract();
+    return {
+      data,
+      cleaned_profile: cleanedProfile,
+      cleaned_posts: cleanedPosts,
+      meta: buildFallbackMeta({
+        promptId: promptDef.id,
+        promptVersion: promptDef.version,
+        start,
+        inTokEst: estimateTokens(cleanedProfile.cleaned_text),
+        inputHash,
+        errorMessage:
+          provider === 'rules_baseline'
+            ? 'No LLM API key active; parsed using deterministic LinkedIn paste extractor.'
+            : 'Pasted text was too short to send to AI extractor.',
+      }),
+    };
+  }
+
+  const userPrompt = [
+    params.explicitName ? `KNOWN CONTACT NAME HINT: ${params.explicitName.trim()}` : null,
+    params.explicitUrl ? `KNOWN LINKEDIN URL: ${params.explicitUrl.trim()}` : null,
+    cleanedProfile.detected_linkedin_url
+      ? `DETECTED LINKEDIN URL IN PASTE: ${cleanedProfile.detected_linkedin_url}`
+      : null,
+    cleanedProfile.detected_email
+      ? `DETECTED EMAIL IN PASTE: ${cleanedProfile.detected_email}`
+      : null,
+    '',
+    '=== CLEANED PROFILE TEXT (Ctrl+A paste) ===',
+    cleanedProfile.cleaned_text,
+    cleanedPosts?.cleaned_text ? '\n=== CLEANED ACTIVITY / POSTS TEXT ===\n' + cleanedPosts.cleaned_text : '',
+  ]
+    .filter((v) => v !== null)
+    .join('\n');
+
+  const inTok = estimateTokens(promptDef.systemPrompt + userPrompt);
+
+  try {
+    const res =
+      provider === 'gemini'
+        ? await callGeminiStructured({
+            model: activeModel,
+            systemInstruction: promptDef.systemPrompt,
+            userPrompt,
+            jsonSchema: PROFILE_EXTRACTION_JSON_SCHEMA,
+            validate: (v) => profileExtractionOutputSchema.parse(v),
+          })
+        : await callOpenAIStructured({
+            model: activeModel,
+            systemInstruction: `${promptDef.systemPrompt}\n\nReturn strict JSON matching this schema:\n${JSON.stringify(PROFILE_EXTRACTION_JSON_SCHEMA)}`,
+            userPrompt,
+            validate: (v) => profileExtractionOutputSchema.parse(v),
+          });
+
+    const mergedWarnings = [...res.parsed.source_warnings];
+    if (cleanedProfile.truncated_sidebar && !mergedWarnings.some((w) => /sidebar|people also viewed/i.test(w))) {
+      mergedWarnings.push('Removed LinkedIn sidebar ("People also viewed" / footer) before extraction.');
+    }
+    if (cleanedProfile.looks_like_search_results && !mergedWarnings.some((w) => /search/i.test(w))) {
+      mergedWarnings.push('Paste appears to be a search results page rather than one individual profile.');
+    }
+
+    const outTok = estimateTokens(res.rawOutput);
+    return {
+      data: {
+        ...res.parsed,
+        full_name: res.parsed.full_name?.trim() || params.explicitName?.trim() || null,
+        linkedin_url:
+          res.parsed.linkedin_url?.trim() ||
+          params.explicitUrl?.trim() ||
+          cleanedProfile.detected_linkedin_url,
+        email: res.parsed.email?.trim() || cleanedProfile.detected_email,
+        source_warnings: mergedWarnings.slice(0, 6),
+        extraction_confidence: cleanedProfile.looks_like_search_results
+          ? 'Low'
+          : res.parsed.extraction_confidence,
+      },
+      cleaned_profile: cleanedProfile,
+      cleaned_posts: cleanedPosts,
+      meta: buildSuccessMeta({
+        provider,
+        usedModel: res.usedModel,
+        promptId: promptDef.id,
+        promptVersion: promptDef.version,
+        start,
+        inTokEst: inTok,
+        outTokEst: outTok,
+        usage: res.usage,
+        inputHash,
+      }),
+    };
+  } catch (err) {
+    const fallback = baselineExtract();
+    const errMsg = err instanceof Error ? err.message : 'Profile extraction failed';
+    const shortErr = errMsg.length > 140 ? `${errMsg.slice(0, 140)}…` : errMsg;
+    fallback.source_warnings = [
+      ...fallback.source_warnings,
+      `AI extractor unavailable (${shortErr}); used deterministic parser fallback — review fields before sending.`,
+    ].slice(0, 6);
+    return {
+      data: fallback,
+      cleaned_profile: cleanedProfile,
+      cleaned_posts: cleanedPosts,
+      meta: buildFallbackMeta({
+        promptId: promptDef.id,
+        promptVersion: promptDef.version,
+        start,
+        inTokEst: inTok,
+        inputHash,
+        errorMessage: errMsg,
       }),
     };
   }

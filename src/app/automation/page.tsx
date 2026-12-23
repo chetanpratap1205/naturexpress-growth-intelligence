@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   Play,
   Pause,
@@ -79,6 +80,7 @@ function JobStatusPill({ status }: { status: string }) {
 }
 
 export default function AutomationPage() {
+  const router = useRouter();
   const [data, setData] = useState<AutomationPayload | null>(null);
   const [draftSettings, setDraftSettings] = useState<Partial<AutomationSettingsRecord>>({});
   const [loading, setLoading] = useState(true);
@@ -89,7 +91,7 @@ export default function AutomationPage() {
     try {
       const res = await fetch('/api/automation', { cache: 'no-store' });
       if (res.status === 401) {
-        window.location.href = '/login';
+        router.push('/login');
         return;
       }
       const json: AutomationPayload = await res.json();
@@ -98,7 +100,7 @@ export default function AutomationPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     load();

@@ -912,31 +912,51 @@ export async function sbGenerateDraft(
     motion: draftMotion,
     previousOutbound,
     conversationalObjective: aiResult.data.conversational_objective,
+    isFallback: aiResult.meta.is_fallback_warning,
   });
 
-  const { data: created, error } = await supabase
+  const baseInsert = {
+    user_id: userId,
+    contact_id: contactId,
+    product_id: productId,
+    motion: draftMotion,
+    language,
+    selected_strategy: aiResult.data.selected_strategy,
+    strategy_selection_reason: aiResult.data.strategy_selection_reason,
+    strategies: aiResult.data.strategies,
+    recommended_message: aiResult.data.recommended_message,
+    alternative_message: aiResult.data.alternative_message,
+    conversational_objective: aiResult.data.conversational_objective,
+    approval_status: qg.passed ? 'DRAFT' : 'REJECTED',
+    quality_gate: qg,
+    ai_provider: aiResult.meta.provider,
+    ai_model: aiResult.meta.model,
+    prompt_version: aiResult.meta.prompt_version,
+    is_active: true,
+  };
+
+  const extendedInsert = {
+    ...baseInsert,
+    angle_id: aiResult.data.conversion_strategy?.angle_id || null,
+    persuasion_dimension: aiResult.data.conversion_strategy?.persuasion_dimension || null,
+    conversion_strategy: aiResult.data.conversion_strategy || null,
+    channel_drafts: aiResult.data.channel_drafts || null,
+  };
+
+  let { data: created, error } = await supabase
     .from('outreach_drafts')
-    .insert({
-      user_id: userId,
-      contact_id: contactId,
-      product_id: productId,
-      motion: draftMotion,
-      language,
-      selected_strategy: aiResult.data.selected_strategy,
-      strategy_selection_reason: aiResult.data.strategy_selection_reason,
-      strategies: aiResult.data.strategies,
-      recommended_message: aiResult.data.recommended_message,
-      alternative_message: aiResult.data.alternative_message,
-      conversational_objective: aiResult.data.conversational_objective,
-      approval_status: qg.passed ? 'DRAFT' : 'REJECTED',
-      quality_gate: qg,
-      ai_provider: aiResult.meta.provider,
-      ai_model: aiResult.meta.model,
-      prompt_version: aiResult.meta.prompt_version,
-      is_active: true,
-    })
+    .insert(extendedInsert)
     .select('*')
     .single();
+  if (error && (error.code === 'PGRST204' || /angle_id|conversion_strategy|channel_drafts|column.*does not exist/i.test(error.message))) {
+    const retry = await supabase
+      .from('outreach_drafts')
+      .insert(baseInsert)
+      .select('*')
+      .single();
+    created = retry.data;
+    error = retry.error;
+  }
   if (error) throw new Error(error.message);
 
   if (qg.should_send && ['NEW', 'ANALYZED'].includes(contact.workflow_status)) {
@@ -968,7 +988,14 @@ export async function sbGenerateDraft(
 
   const detail = await sbGetContactDetail(supabase, userId, contactId);
   return {
-    draft: { ...(created as OutreachDraftRecord), quality_gate: qg },
+    draft: {
+      ...(created as OutreachDraftRecord),
+      quality_gate: qg,
+      angle_id: aiResult.data.conversion_strategy?.angle_id || null,
+      persuasion_dimension: aiResult.data.conversion_strategy?.persuasion_dimension || null,
+      conversion_strategy: aiResult.data.conversion_strategy || null,
+      channel_drafts: aiResult.data.channel_drafts || null,
+    },
     contact: detail!.contact,
     meta: aiResult.meta,
   };

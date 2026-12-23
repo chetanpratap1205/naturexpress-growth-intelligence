@@ -245,6 +245,10 @@ export interface OutreachDraftRecord {
   supporting_evidence?: string[];
   potential_objection?: string | null;
   suggested_next_step?: string | null;
+  angle_id?: string | null;
+  persuasion_dimension?: string | null;
+  conversion_strategy?: import('@/lib/ai/vertical-intelligence').ConversionStrategy | null;
+  channel_drafts?: import('@/lib/ai/vertical-intelligence').ChannelDrafts | null;
   is_fallback?: boolean;
   approval_status: 'DRAFT' | 'APPROVED' | 'EDITED' | 'REJECTED' | 'MANUALLY_SENT';
   approved_at: string | null;

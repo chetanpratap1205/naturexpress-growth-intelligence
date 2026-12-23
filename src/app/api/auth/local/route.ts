@@ -31,10 +31,25 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const raw = await req.json();
+  let raw: unknown;
+  try {
+    raw = await req.json();
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 });
+  }
 
   if (isSupabaseConfigured()) {
-    const body = supabaseLoginSchema.parse({ ...raw, mode: 'supabase' });
+    const parsed = supabaseLoginSchema.safeParse({
+      ...(typeof raw === 'object' && raw !== null ? raw : {}),
+      mode: 'supabase',
+    });
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: 'Please enter a valid email and password (min 6 characters).' },
+        { status: 400 },
+      );
+    }
+    const body = parsed.data;
     const supabase = await createSupabaseServerClient();
     if (body.action === 'signup') {
       const { data, error } = await supabase.auth.signUp({
@@ -79,7 +94,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ authenticated: true, mode: 'local_open' });
   }
 
-  const body = localLoginSchema.parse(raw);
+  const parsedLocal = localLoginSchema.safeParse(raw);
+  if (!parsedLocal.success) {
+    return NextResponse.json({ error: 'Passcode is required.' }, { status: 400 });
+  }
+  const body = parsedLocal.data;
   const a = Buffer.from(body.passcode);
   const b = Buffer.from(configured);
   const valid = a.length === b.length && timingSafeEqual(a, b);

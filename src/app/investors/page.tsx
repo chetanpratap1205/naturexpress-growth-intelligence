@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { ExternalLink, ShieldAlert, Landmark } from 'lucide-react';
 import { PageHeader, PriorityBadge } from '@/components/Badges';
 import {
@@ -14,6 +15,7 @@ import {
 import type { EnrichedContact } from '@/lib/db/types';
 
 export default function InvestorsPage() {
+  const router = useRouter();
   const [investors, setInvestors] = useState<EnrichedContact[]>([]);
   const [typeFilter, setTypeFilter] = useState<string>('');
   const [loading, setLoading] = useState(true);
@@ -38,7 +40,7 @@ export default function InvestorsPage() {
         cache: 'no-store',
       });
       if (res.status === 401) {
-        window.location.href = '/login';
+        router.push('/login');
         return;
       }
       const data = await res.json();
@@ -46,10 +48,13 @@ export default function InvestorsPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [router]);
 
   useEffect(() => {
-    load();
+    const t = setTimeout(() => {
+      void load();
+    }, 0);
+    return () => clearTimeout(t);
   }, [load]);
 
   function openEdit(c: EnrichedContact) {
@@ -103,7 +108,29 @@ export default function InvestorsPage() {
       <PageHeader
         title="Investor Intelligence Module"
         subtitle="Dedicated capital-raising & ecosystem workspace — completely separated from SaaS customer acquisition."
+        actions={
+          <div className="flex items-center gap-2">
+            <Link
+              href="/playbook"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
+            >
+              Investor Script
+            </Link>
+            <Link
+              href="/quick-paste"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white"
+            >
+              Quick Paste Investor
+            </Link>
+          </div>
+        }
       />
+
+      <div className="mb-3 p-3.5 rounded-md bg-blue-50 border border-blue-200 text-xs text-blue-900 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <strong>Active Pre-Seed Round:</strong> Raising <strong>₹10,00,000 for 10% equity</strong> (₹1 Cr post-money / ₹90L pre-money) across 3 production-built vertical SaaS codebases with high-ACV custom-branded managed pricing.
+        </div>
+      </div>
 
       <div className="mb-5 p-3.5 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2.5">
         <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-amber-700" />

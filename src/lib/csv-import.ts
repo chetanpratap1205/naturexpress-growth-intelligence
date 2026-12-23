@@ -87,7 +87,11 @@ function parseDateValue(raw?: string | null): { value: string | null; invalid: b
   if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return { value: t, invalid: false };
   const parsed = new Date(t);
   if (Number.isNaN(parsed.getTime())) return { value: null, invalid: true };
-  return { value: parsed.toISOString().slice(0, 10), invalid: false };
+  // Use local calendar parts so IST/non-UTC dates like "15 Dec 2026" never shift back to "2026-12-14"
+  const y = parsed.getFullYear();
+  const m = String(parsed.getMonth() + 1).padStart(2, '0');
+  const d = String(parsed.getDate()).padStart(2, '0');
+  return { value: `${y}-${m}-${d}`, invalid: false };
 }
 
 export function parseLinkedInOrGenericCsv(

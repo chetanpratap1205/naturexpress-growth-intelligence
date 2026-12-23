@@ -103,5 +103,5 @@ export async function POST(req: NextRequest) {
       auto_classified: autoClassified,
       unclassified_remaining: Math.max(0, summary.created_ids.length - autoClassified),
     });
-  });
+  }, req);
 }

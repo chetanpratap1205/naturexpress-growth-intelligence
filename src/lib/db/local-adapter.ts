@@ -154,9 +154,43 @@ export function writeLocalStore(state: LocalStoreState): void {
   const filePath = getStorePath();
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf-8');
-  fs.renameSync(tmp, filePath);
+  const suffix = `${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+  const tmp = `${filePath}.${suffix}.tmp`;
+  const payload = JSON.stringify(state, null, 2);
+  fs.writeFileSync(tmp, payload, 'utf-8');
+  try {
+    let renamed = false;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        fs.renameSync(tmp, filePath);
+        renamed = true;
+        break;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') {
+          throw err;
+        }
+        // Brief synchronous backoff for transient Windows file locks (Defender / concurrent reader)
+        const waitUntil = Date.now() + 25 * (attempt + 1);
+        while (Date.now() < waitUntil) {
+          // intentional tiny wait
+        }
+      }
+    }
+    if (!renamed) {
+      fs.copyFileSync(tmp, filePath);
+      fs.unlinkSync(tmp);
+    }
+  } catch (err) {
+    try {
+      if (fs.existsSync(/*turbopackIgnore: true*/ tmp)) {
+        fs.unlinkSync(/*turbopackIgnore: true*/ tmp);
+      }
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
 }
 
 export function getOrCreateLocalPreferences(

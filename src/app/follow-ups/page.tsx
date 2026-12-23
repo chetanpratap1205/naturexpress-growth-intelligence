@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Play, CheckCircle2, CalendarClock, ShieldCheck } from 'lucide-react';
 import { PageHeader, PriorityBadge } from '@/components/Badges';
 import type { FollowUpRecord } from '@/lib/db/types';
@@ -43,6 +44,7 @@ const AUTOMATION_JOBS = [
 ] as const;
 
 export default function FollowUpsPage() {
+  const router = useRouter();
   const [items, setItems] = useState<FollowUpItem[]>([]);
   const [summary, setSummary] = useState({ overdue: 0, due_today: 0, upcoming: 0, completed: 0 });
   const [runningJob, setRunningJob] = useState<string | null>(null);
@@ -51,16 +53,19 @@ export default function FollowUpsPage() {
   const load = useCallback(async () => {
     const res = await fetch('/api/follow-ups', { cache: 'no-store' });
     if (res.status === 401) {
-      window.location.href = '/login';
+      router.push('/login');
       return;
     }
     const data = await res.json();
     setItems(data.items || []);
     setSummary(data.summary || { overdue: 0, due_today: 0, upcoming: 0, completed: 0 });
-  }, []);
+  }, [router]);
 
   useEffect(() => {
-    load();
+    const t = setTimeout(() => {
+      void load();
+    }, 0);
+    return () => clearTimeout(t);
   }, [load]);
 
   async function markCompleted(id: string) {

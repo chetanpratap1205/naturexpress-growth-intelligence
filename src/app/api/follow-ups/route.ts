@@ -99,7 +99,7 @@ export async function POST(req: NextRequest) {
     recordActivity(state, session.userId, { contact_id: body.contact_id, activity_type: 'follow_up_created', description: `Scheduled follow-up "${item.title}" for ${contact.full_name} on ${item.due_date}.` });
     writeLocalStore(state);
     return NextResponse.json({ follow_up: item }, { status: 201 });
-  });
+  }, req);
 }
 
 export async function PATCH(req: NextRequest) {
@@ -129,7 +129,7 @@ export async function PATCH(req: NextRequest) {
     item.updated_at = nowIso();
     writeLocalStore(state);
     return NextResponse.json({ follow_up: item });
-  });
+  }, req);
 }
 
 export async function DELETE(req: NextRequest) {
@@ -145,5 +145,5 @@ export async function DELETE(req: NextRequest) {
     state.follow_ups = state.follow_ups.filter((f) => !(f.user_id === session.userId && f.id === id));
     writeLocalStore(state);
     return NextResponse.json({ deleted: true });
-  });
+  }, req);
 }

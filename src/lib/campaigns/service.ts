@@ -439,6 +439,111 @@ export async function createAndLaunchCampaign(params: {
   };
 }
 
+export interface AnglePerformanceRow {
+  angle_id: string;
+  persuasion_dimension: string;
+  product_id: string | null;
+  drafts: number;
+  sent: number;
+  replies: number;
+  positive_replies: number;
+  meetings: number;
+  converted: number;
+  revenue_inr: number;
+  positive_reply_rate_pct: number;
+}
+
+/**
+ * Proprietary conversion-intelligence learning rollup: attributes real outreach outcomes
+ * (sent -> reply -> positive reply -> meeting -> paid deal) back to each vertical blind-spot angle.
+ */
+export function computeAnglePerformance(params: {
+  contacts: ContactRecord[];
+  drafts: OutreachDraftRecord[];
+  conversations: ConversationRecord[];
+}): AnglePerformanceRow[] {
+  const contactMap = new Map(params.contacts.map((c) => [c.id, c]));
+  const convByContact = new Map<string, ConversationRecord>();
+  for (const cv of params.conversations) {
+    const prev = convByContact.get(cv.contact_id);
+    if (!prev || (cv.last_message_at || cv.updated_at) > (prev.last_message_at || prev.updated_at)) {
+      convByContact.set(cv.contact_id, cv);
+    }
+  }
+
+  const buckets = new Map<string, AnglePerformanceRow & { contactIds: Set<string>; sentIds: Set<string> }>();
+  for (const d of params.drafts) {
+    const angleId = d.angle_id || d.conversion_strategy?.angle_id || 'legacy-untagged';
+    const dim = d.persuasion_dimension || d.conversion_strategy?.persuasion_dimension || 'unspecified';
+    let row = buckets.get(angleId);
+    if (!row) {
+      row = {
+        angle_id: angleId,
+        persuasion_dimension: dim,
+        product_id: d.product_id,
+        drafts: 0,
+        sent: 0,
+        replies: 0,
+        positive_replies: 0,
+        meetings: 0,
+        converted: 0,
+        revenue_inr: 0,
+        positive_reply_rate_pct: 0,
+        contactIds: new Set(),
+        sentIds: new Set(),
+      };
+      buckets.set(angleId, row);
+    }
+    row.drafts += 1;
+    if (d.approval_status === 'MANUALLY_SENT') row.sentIds.add(d.contact_id);
+    row.contactIds.add(d.contact_id);
+  }
+
+  return Array.from(buckets.values())
+    .map((row) => {
+      for (const cid of row.contactIds) {
+        const c = contactMap.get(cid);
+        if (!c) continue;
+        const cv = convByContact.get(cid);
+        if (['MANUALLY_SENT', 'REPLIED', 'QUALIFIED', 'CONVERTED'].includes(c.workflow_status)) {
+          row.sentIds.add(cid);
+        }
+        if (
+          ['REPLIED', 'QUALIFIED', 'CONVERTED'].includes(c.workflow_status) ||
+          Boolean(cv?.last_message_at && cv?.response_category)
+        ) {
+          row.replies += 1;
+        }
+        if (
+          ['QUALIFIED', 'CONVERTED'].includes(c.workflow_status) ||
+          (cv && (cv.interest_level === 'High' || cv.interest_level === 'Medium'))
+        ) {
+          row.positive_replies += 1;
+        }
+        if (c.meeting_scheduled) row.meetings += 1;
+        if (c.workflow_status === 'CONVERTED' && !c.is_investor) {
+          row.converted += 1;
+          row.revenue_inr += Number(c.deal_value_inr || 0);
+        }
+      }
+      const sent = row.sentIds.size;
+      return {
+        angle_id: row.angle_id,
+        persuasion_dimension: row.persuasion_dimension,
+        product_id: row.product_id,
+        drafts: row.drafts,
+        sent,
+        replies: row.replies,
+        positive_replies: row.positive_replies,
+        meetings: row.meetings,
+        converted: row.converted,
+        revenue_inr: Math.round(row.revenue_inr),
+        positive_reply_rate_pct: sent > 0 ? Math.round((row.positive_replies / sent) * 100) : 0,
+      };
+    })
+    .sort((a, b) => b.revenue_inr - a.revenue_inr || b.positive_replies - a.positive_replies || b.sent - a.sent);
+}
+
 export async function updateCampaignStatus(params: {
   userId: string;
   campaignId: string;

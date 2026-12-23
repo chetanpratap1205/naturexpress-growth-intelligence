@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useState } from 'react';
 import {
   LayoutDashboard,
@@ -18,16 +18,20 @@ import {
   LogOut,
   Bot,
   Radar,
+  Zap,
+  BookOpen,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 const NAV_ITEMS = [
   { href: '/', label: 'Daily Intelligence', icon: LayoutDashboard },
+  { href: '/quick-paste', label: 'Quick Paste', icon: Zap },
   { href: '/contacts', label: 'Connections', icon: Users },
   { href: '/outreach', label: 'Outreach Workspace', icon: Send },
   { href: '/conversations', label: 'Conversations', icon: MessageSquareText },
   { href: '/discovery', label: 'Target Discovery', icon: Radar },
   { href: '/investors', label: 'Investor Pipeline', icon: Landmark },
+  { href: '/playbook', label: 'Sales Playbook', icon: BookOpen },
   { href: '/automation', label: 'Automation Centre', icon: Bot },
   { href: '/follow-ups', label: 'Follow-ups', icon: CalendarClock },
   { href: '/settings', label: 'Settings & Setup', icon: Settings },
@@ -35,6 +39,7 @@ const NAV_ITEMS = [
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   if (pathname === '/login') {
@@ -161,7 +166,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             type="button"
             onClick={async () => {
               await fetch('/api/auth/local', { method: 'DELETE' });
-              window.location.href = '/login';
+              router.push('/login');
             }}
             className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-600 transition-colors"
           >

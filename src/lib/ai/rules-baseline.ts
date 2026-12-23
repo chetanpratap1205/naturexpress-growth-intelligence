@@ -15,7 +15,7 @@ import type {
   OpportunityCategory,
   SeniorityLevel,
 } from '@/lib/constants';
-import { clampScore, priorityFromComposite } from '@/lib/utils';
+import { clampScore, getSalutationFirstName, priorityFromComposite } from '@/lib/utils';
 
 function roleAndCompanyText(contact: ContactRecord): string {
   return [
@@ -722,12 +722,15 @@ export function generateMessageWithRulesBaseline(
   language: 'en' | 'hinglish',
   preferredStrategy?: MessageStrategy,
 ): MessageGenerationOutput {
-  const firstName = contact.first_name?.trim() || contact.full_name.split(/\s+/)[0] || 'there';
+  const firstName = getSalutationFirstName(contact.full_name, contact.first_name);
   const role = contact.current_designation?.trim();
   const company = contact.company_name?.trim();
   const product = score?.recommended_product || 'NatureXpress';
   const motion = score?.recommended_motion || 'nurture';
-  const hasPrior = Boolean(contact.last_interaction_date || contact.existing_conversation_notes);
+  const notesWithoutPastedPosts = (contact.existing_conversation_notes || '')
+    .replace(/\[Verified Pasted Posts\][\s\S]*$/i, '')
+    .trim();
+  const hasPrior = Boolean(contact.last_interaction_date || notesWithoutPastedPosts);
   const sig = prefs.signature_line?.trim() || prefs.founder_name || 'Founder, NatureXpress';
 
   const contextPhrase = role && company
@@ -765,37 +768,37 @@ export function generateMessageWithRulesBaseline(
     businessOpportunity = `Hi ${firstName}, we're building ${product} under ${prefs.company_name} and selectively adding channel and implementation partners. Could this be a useful addition for the firms you already advise? — ${sig}`;
     directCollaboration = `Hi ${firstName}, would you be open to a short 15-minute conversation to see if a partner or referral arrangement around ${product} makes sense for your clients? — ${sig}`;
   } else if (product === 'TaxoBrain') {
-    objective = 'Understand their CA practice workflow load before introducing TaxoBrain.';
+    objective = 'Expose partner sign-off / unpaid-fee blind spots before introducing TaxoBrain.';
     if (language === 'hinglish') {
-      relationshipFirst = `Hi ${firstName}, ${hasPrior ? 'hope practice achhi chal rahi hai.' : 'glad to be connected here.'} Main CA firms ke liye TaxoBrain build kar raha hoon. Aajkal aapki team ke liye sabse bada workflow bottleneck kya hai—client follow-ups ya compliance tracking? — ${sig}`;
-      businessOpportunity = `Hi ${firstName}, ${company ? `${company} jaise practices ` : 'CA practices '}ke liye hum TaxoBrain build kar rahe hain to cut manual follow-ups around tax and compliance work. Kya workflow automation abhi aapke firm ke radar par hai? — ${sig}`;
-      directCollaboration = `Hi ${firstName}, hum TaxoBrain roll out kar rahe hain selected CA firms ke saath. Kya 10–15 min ke short feedback exchange ke liye open honge? — ${sig}`;
+      relationshipFirst = `Hi ${firstName}, ${hasPrior ? 'hope practice achhi chal rahi hai.' : 'quick question —'} ${company ? `${company} jaise growing CA practices` : 'CA practices'} mein do quiet leaks hote hain: staff ke beech WhatsApp par GSTR-2B/3CD docs chase karna, aur fees clear hone se pehle signed deliverables bhej dena. Aapke firm mein sign-off control abhi kaise hota hai? — ${sig}`;
+      businessOpportunity = `Hi ${firstName}, ${company ? `${company} jaise practices ` : 'CA practices '}ke liye humne TaxoBrain banaya hai — apke firm brand ke under dedicated portal with GSTR-2B/3CD workpapers + Pay-to-Release fee gate (payment verify hone tak final file lock). Worth a 10-min live preview? — ${sig}`;
+      directCollaboration = `Hi ${firstName}, TaxoBrain par hum selected CA partners ko unke firm name ke saath 10-min live branded preview dikha rahe hain (Tally sync + fee gatekeeper). Open to seeing how it compares with your current workflow? — ${sig}`;
     } else {
-      relationshipFirst = `Hi ${firstName}, ${hasPrior ? 'hope the practice has been running smoothly.' : 'glad to be connected.'} I'm building TaxoBrain for CA firms. Curious—what takes the most team bandwidth right now across client coordination and compliance tracking? — ${sig}`;
-      businessOpportunity = `Hi ${firstName}, ${company ? `given your work with ${company}, ` : ''}wanted to check in briefly. We're building TaxoBrain to cut manual follow-ups inside CA practices. Is workflow efficiency a priority for your team this quarter? — ${sig}`;
-      directCollaboration = `Hi ${firstName}, I'm building TaxoBrain for Chartered Accountants and would value a brief 10-minute exchange on how your practice handles tax and compliance workflows. Open to connecting? — ${sig}`;
+      relationshipFirst = `Hi ${firstName}, ${hasPrior ? 'hope the practice has been running smoothly.' : 'quick question —'} in growing CA practices${company ? ` like ${company}` : ''}, the two quietest leaks are chasing GSTR-2B/3CD docs on WhatsApp across staff and sending signed deliverables before fees clear. How are you controlling both before partner sign-off? — ${sig}`;
+      businessOpportunity = `Hi ${firstName}, ${company ? `for practices like ${company}, ` : ''}we built TaxoBrain so your firm owns one branded portal with GSTR-2B/3CD workpapers, local Tally sync, and a Pay-to-Release gate that holds final downloads until fees clear. Worth a 10-minute live preview under your firm name? — ${sig}`;
+      directCollaboration = `Hi ${firstName}, I'm walking CA partners through a 10-minute live TaxoBrain preview using their own firm name — focused on stopping staff follow-up drift and unpaid fee leakage. Open to taking a look this week? — ${sig}`;
     }
   } else if (product === 'Doctor Diary') {
-    objective = 'Understand how their clinic manages daily operations and patient growth before discussing Doctor Diary.';
+    objective = 'Expose aggregator patient-ownership / repeat-visit leakage before pitching Doctor Diary.';
     if (language === 'hinglish') {
-      relationshipFirst = `Hi ${firstName}, ${hasPrior ? 'hope things are going well.' : 'glad we are connected.'} Main Doctor Diary build kar raha hoon independent clinics ke liye. Abhi appointments aur patient follow-ups manage karne mein koi practical friction feel hota hai kya? — ${sig}`;
-      businessOpportunity = `Hi ${firstName}, ${contextPhrase ? `${contextPhrase} ke role se ` : ''}ek quick check karna tha. Hum Doctor Diary ke through clinics ke records aur follow-ups simplify kar rahe hain. Is improving clinic workflow on your radar right now? — ${sig}`;
-      directCollaboration = `Hi ${firstName}, Doctor Diary par hum clinics aur healthcare partners ke saath collaborate kar rahe hain. Kya is week ek short 10-minute call suitable rahega? — ${sig}`;
+      relationshipFirst = `Hi Dr. ${firstName}, ${hasPrior ? 'hope clinic accha chal raha hai.' : 'quick observation —'} jab patients online specialty compare karte hain, bina apne 0%-commission booking link aur automated follow-up loop ke aggregators repeat patients own kar lete hain. Abhi repeat bookings direct aati hain ya walk-in/aggregators se? — ${sig}`;
+      businessOpportunity = `Hi Dr. ${firstName}, ${contextPhrase ? `${contextPhrase} ke context mein ` : ''}Doctor Diary clinics ko unka khud ka branded booking PWA, live TV queue aur QR standee kit deta hai — 0% patient commission. Worth a 10-min preview using your clinic name? — ${sig}`;
+      directCollaboration = `Hi Dr. ${firstName}, hum clinics ko aggregators ke commission se nikaal kar unke own-brand patient loop par shift kar rahe hain. Open to a 10-minute live preview? — ${sig}`;
     } else {
-      relationshipFirst = `Hi ${firstName}, ${hasPrior ? 'hope things have been going well.' : 'glad we are connected here.'} I'm building Doctor Diary for clinic management and patient growth. What's the trickiest operational part of running a clinic right now? — ${sig}`;
-      businessOpportunity = `Hi ${firstName}, ${contextPhrase ? `given your role as ${contextPhrase}, ` : ''}wanted to ask briefly—through Doctor Diary, we simplify records, appointments, and patient follow-ups for clinics. Is clinic workflow efficiency on your agenda this quarter? — ${sig}`;
-      directCollaboration = `Hi ${firstName}, we're expanding Doctor Diary with independent clinics and healthcare partners. Open to a brief 10-minute conversation to exchange perspective? — ${sig}`;
+      relationshipFirst = `Hi Dr. ${firstName}, ${hasPrior ? 'hope things have been going well.' : 'quick question —'} patients compare clinics online before calling, and without your own 0%-commission booking link and follow-up loop, aggregator apps end up owning your repeat patient. Are most repeat visits booking direct today or via walk-in/aggregators? — ${sig}`;
+      businessOpportunity = `Hi Dr. ${firstName}, ${contextPhrase ? `given your role as ${contextPhrase}, ` : ''}Doctor Diary gives clinics their own branded booking PWA, live waiting-room TV queue, and QR standees — 0% commission so you own every repeat patient. Worth a 10-minute branded preview? — ${sig}`;
+      directCollaboration = `Hi Dr. ${firstName}, I'm showing clinic owners a 10-minute live preview of how they keep repeat patients off commission-taking aggregators. Open to taking a quick look? — ${sig}`;
     }
   } else if (product === 'EUDR Compliance') {
-    objective = 'Verify whether they handle EU-bound regulated commodities before proposing an EUDR discussion.';
+    objective = 'Verify EU export exposure and offer a 5-plot satellite check ahead of Dec 30, 2026.';
     if (language === 'hinglish') {
-      relationshipFirst = `Hi ${firstName}, ${hasPrior ? 'hope business achha chal raha hai.' : 'glad to be connected.'} Main EUDR Compliance platform build kar raha hoon exporters ke liye. Kya aapke current shipments ya clients EU deforestation regulation ke scope mein aate hain? — ${sig}`;
-      businessOpportunity = `Hi ${firstName}, ${company ? `${company} ke export context mein ` : ''}ek quick question tha. Hum EUDR geolocation traceability aur due-diligence documentation simplify kar rahe hain. Are you seeing readiness asks from EU buyers right now? — ${sig}`;
-      directCollaboration = `Hi ${firstName}, hum exporters aur compliance advisors ke saath EUDR workflows par kaam kar rahe hain. If relevant to your shipments or clients, would a brief 15-minute walkthrough help? — ${sig}`;
+      relationshipFirst = `Hi ${firstName}, ${hasPrior ? 'hope business achha chal raha hai.' : 'quick check —'} agar ${company ? `${company} ke` : 'aapke'} koi shipments EU buyers ko jaate hain, Dec 30, 2026 EUDR deadline se pehle sabse bada bottleneck plot-level Dec-2020 polygons hain. Kya aapke EU lanes iske scope mein aate hain? — ${sig}`;
+      businessOpportunity = `Hi ${firstName}, ${company ? `${company} ke export context mein ` : ''}hum EU-bound exporters ke liye complimentary 5-plot Sentinel-2 + SAR satellite check (shade-coffee safe) kar rahe hain taaki buyer DDS maangne se pehle gaps dikh jaayein. Relevant for your shipments? — ${sig}`;
+      directCollaboration = `Hi ${firstName}, hum exporters ko shareable EU Buyer Compliance Passport + reusable plot registry de rahe hain. Open to a free 5-plot live check on one lane? — ${sig}`;
     } else {
-      relationshipFirst = `Hi ${firstName}, ${hasPrior ? 'hope things are going well.' : 'glad we are connected.'} I'm building a platform for EU Deforestation Regulation (EUDR) compliance. Quick question—do any of your current commodities or clients export into the EU? — ${sig}`;
-      businessOpportunity = `Hi ${firstName}, ${company ? `given your work with ${company}, ` : ''}wanted to check whether EUDR readiness is active on your agenda. We simplify geolocation traceability and due-diligence records for exporters. Worth comparing notes? — ${sig}`;
-      directCollaboration = `Hi ${firstName}, we're partnering with exporters and sustainability advisors on EUDR compliance. If this overlaps with your shipments or clients, open to a brief 15-minute call? — ${sig}`;
+      relationshipFirst = `Hi ${firstName}, ${hasPrior ? 'hope things are going well.' : 'quick question —'} if any of ${company ? `${company}'s` : 'your'} lots go to EU buyers, the real bottleneck ahead of Dec 30, 2026 isn't EUDR theory—it's having reusable Dec-2020-verified farm polygons before a buyer asks. Do any of your current commodities ship into the EU? — ${sig}`;
+      businessOpportunity = `Hi ${firstName}, ${company ? `given your work with ${company}, ` : ''}we run Sentinel-2 + SAR deforestation checks (with shade-coffee false-positive mitigation) and hand exporters a shareable EU Buyer Passport. Open to a complimentary 5-plot live check on one real lane? — ${sig}`;
+      directCollaboration = `Hi ${firstName}, happy to run a free 5-plot EUDR satellite check so you can spot polygon or land-use gaps before an EU shipment stalls. Relevant for your current volume? — ${sig}`;
     }
   } else {
     objective = 'Open a low-pressure reconnection to learn about current priorities without forcing a pitch.';
@@ -846,7 +849,7 @@ export function analyzeConversationWithRulesBaseline(
   latestInbound: string,
 ): ConversationAnalysisOutput {
   const lower = latestInbound.toLowerCase();
-  const firstName = contact.first_name?.trim() || contact.full_name.split(/\s+/)[0] || 'there';
+  const firstName = getSalutationFirstName(contact.full_name, contact.first_name);
 
   // Full-thread context awareness
   const combinedPriorOutbound = history

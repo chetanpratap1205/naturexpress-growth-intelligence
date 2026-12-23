@@ -2,7 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Search,
   Upload,
@@ -15,6 +15,7 @@ import {
   ChevronLeft,
   ChevronRight,
   AlertCircle,
+  Zap,
 } from 'lucide-react';
 import { PageHeader, PriorityBadge, StatusBadge } from '@/components/Badges';
 import { ImportCsvModal } from '@/components/ImportCsvModal';
@@ -29,6 +30,7 @@ import type { EnrichedContact } from '@/lib/db/types';
 import { formatShortDate } from '@/lib/utils';
 
 function ContactsContent() {
+  const router = useRouter();
   const sp = useSearchParams();
   const [items, setItems] = useState<EnrichedContact[]>([]);
   const [total, setTotal] = useState(0);
@@ -83,7 +85,7 @@ function ContactsContent() {
 
       const res = await fetch(`/api/contacts?${qs.toString()}`, { cache: 'no-store' });
       if (res.status === 401) {
-        window.location.href = '/login';
+        router.push('/login');
         return;
       }
       const data = await res.json();
@@ -94,7 +96,7 @@ function ContactsContent() {
     } finally {
       setLoading(false);
     }
-  }, [search, product, category, industry, location, designation, priority, status, dateFrom, dateTo, duplicatesOnly, sortBy, sortDir, page]);
+  }, [router, search, product, category, industry, location, designation, priority, status, dateFrom, dateTo, duplicatesOnly, sortBy, sortDir, page]);
 
   useEffect(() => {
     const t = setTimeout(load, 150);
@@ -182,9 +184,16 @@ function ContactsContent() {
               <UserPlus className="h-3.5 w-3.5" />
               Add Contact
             </button>
+            <Link
+              href="/quick-paste"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold"
+            >
+              <Zap className="h-3.5 w-3.5" />
+              Quick Paste
+            </Link>
             <button
               onClick={() => setImportOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
             >
               <Upload className="h-3.5 w-3.5" />
               Import CSV

@@ -6,6 +6,11 @@ import {
 } from '@/lib/ai/engine';
 import { evaluateMessageQuality } from '@/lib/ai/message-quality-gate';
 import {
+  formatReplyLearningMemoryBlock,
+  resolveVerticalEngineId,
+} from '@/lib/ai/vertical-intelligence';
+import { computeAnglePerformance } from '@/lib/campaigns/service';
+import {
   findDuplicateMatch,
   parseLinkedInOrGenericCsv,
   type ParsedImportContact,
@@ -28,10 +33,8 @@ import type {
   ContactRecord,
   ConversationMessageRecord,
   ConversationRecord,
-  DashboardMetrics,
   EnrichedContact,
   FieldProvenanceValue,
-  FollowUpRecord,
   InvestorProfileRecord,
   OpportunityScoreRecord,
   OutreachDraftRecord,
@@ -1041,6 +1044,16 @@ export async function generateDraftForContact(
     .filter((m) => m.user_id === userId && m.contact_id === contactId && m.direction === 'outbound')
     .sort((a, b) => a.sent_at.localeCompare(b.sent_at));
 
+  const verticalForLearning = resolveVerticalEngineId(score, contact);
+  const learningMemoryBlock = formatReplyLearningMemoryBlock({
+    vertical: verticalForLearning,
+    rows: computeAnglePerformance({
+      contacts: state.contacts.filter((c) => c.user_id === userId && !c.archived_at),
+      drafts: state.outreach_drafts.filter((d) => d.user_id === userId),
+      conversations: state.conversations.filter((c) => c.user_id === userId),
+    }),
+  });
+
   const aiResult = await runMessageGeneration({
     contact,
     score,
@@ -1049,6 +1062,7 @@ export async function generateDraftForContact(
     customContext: options.customContext,
     preferredStrategy: options.strategy,
     previousOutbound,
+    learningMemoryBlock,
   });
 
   const ts = nowIso();
@@ -1079,6 +1093,7 @@ export async function generateDraftForContact(
     motion: draftMotion,
     previousOutbound,
     conversationalObjective: aiResult.data.conversational_objective,
+    isFallback: aiResult.meta.is_fallback_warning,
   });
 
   const draft: OutreachDraftRecord = {
@@ -1097,6 +1112,10 @@ export async function generateDraftForContact(
     supporting_evidence: aiResult.data.supporting_evidence || [],
     potential_objection: aiResult.data.potential_objection || null,
     suggested_next_step: aiResult.data.suggested_next_step || null,
+    angle_id: aiResult.data.conversion_strategy?.angle_id || null,
+    persuasion_dimension: aiResult.data.conversion_strategy?.persuasion_dimension || null,
+    conversion_strategy: aiResult.data.conversion_strategy || null,
+    channel_drafts: aiResult.data.channel_drafts || null,
     is_fallback: aiResult.meta.is_fallback_warning,
     approval_status: qualityGate.passed ? 'DRAFT' : 'REJECTED',
     approved_at: null,

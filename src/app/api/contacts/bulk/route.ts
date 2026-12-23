@@ -95,5 +95,5 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ action: 'delete', processed });
     }
     return NextResponse.json({ error: 'Invalid bulk action' }, { status: 400 });
-  });
+  }, req);
 }

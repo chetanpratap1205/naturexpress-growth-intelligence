@@ -4,6 +4,16 @@ interface Bucket {
 }
 
 const buckets = new Map<string, Bucket>();
+const PRUNE_THRESHOLD = 2000;
+
+function pruneExpired(now: number) {
+  if (buckets.size < PRUNE_THRESHOLD) return;
+  for (const [key, bucket] of buckets) {
+    if (bucket.resetAt <= now) {
+      buckets.delete(key);
+    }
+  }
+}
 
 export interface RateLimitResult {
   allowed: boolean;
@@ -17,6 +27,7 @@ export function checkRateLimit(
   windowMs: number,
 ): RateLimitResult {
   const now = Date.now();
+  pruneExpired(now);
   const existing = buckets.get(key);
   if (!existing || existing.resetAt <= now) {
     buckets.set(key, { count: 1, resetAt: now + windowMs });
