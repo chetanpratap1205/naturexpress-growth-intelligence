@@ -45,7 +45,11 @@ export type JobType =
   | 'scan_duplicates'
   | 'refresh_score'
   | 'daily_priority_refresh'
-  | 'research_contact';
+  | 'research_contact'
+  | 'discover_daily'
+  | 'verify_email_mx'
+  | 'send_email'
+  | 'process_inbound_reply';
 
 export type JobStatus =
   | 'PENDING'

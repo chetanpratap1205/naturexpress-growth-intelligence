@@ -20,6 +20,7 @@ import {
   FilePlus2,
 } from 'lucide-react';
 import { AiSourceBadge, ConfidenceBadge, PageHeader, PriorityBadge, StatusBadge } from '@/components/Badges';
+import { WhatsAppPresetButton } from '@/components/WhatsAppPresetButton';
 import { MESSAGE_STRATEGY_LABELS } from '@/lib/constants';
 import type { ContactResearchRecord, EnrichedContact } from '@/lib/db/types';
 import { formatShortDate, todayDateStr } from '@/lib/utils';
@@ -624,6 +625,14 @@ export default function OutreachPage() {
                       {copiedId === c.id ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
                       {copiedId === c.id ? 'Copied!' : 'Copy Message'}
                     </button>
+                    <WhatsAppPresetButton
+                      contactId={c.id}
+                      fullName={c.full_name}
+                      companyName={c.company_name}
+                      product={c.latest_score?.recommended_product}
+                      notes={c.existing_conversation_notes}
+                      onNotice={(msg) => setNotice(msg)}
+                    />
                     {!alreadySent && (
                       <>
                         <button

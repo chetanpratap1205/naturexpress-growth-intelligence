@@ -1,5 +1,9 @@
 import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
+import {
+  runDailyCityDiscoveryForUser,
+  runDueOutboundEmailSequencesForUser,
+} from '@/lib/automation/autonomous-runner';
 import { sbProcessQueueBatch } from '@/lib/automation/queue';
 import { createSupabaseAdminClient, isSupabaseServiceRoleConfigured } from '@/lib/db/supabase-admin';
 import { fetchAllRows } from '@/lib/db/supabase-pagination';
@@ -54,15 +58,18 @@ async function handleCron(req: NextRequest) {
   const supabase = createSupabaseAdminClient();
   const now = nowIso();
 
-  // Discover users with claimable PENDING or retryable FAILED jobs
-  const { data: claimableUsers, error: qErr } = await fetchAllRows<{ user_id: string }>(() =>
-    supabase
-      .from('processing_jobs')
-      .select('user_id')
-      .in('status', ['PENDING', 'FAILED'])
-      .lte('run_after', now)
-      .order('user_id', { ascending: true }),
-  );
+  // Discover active workspace users from automation_settings + claimable jobs
+  const [{ data: claimableUsers, error: qErr }, { data: activeSettings }] = await Promise.all([
+    fetchAllRows<{ user_id: string }>(() =>
+      supabase
+        .from('processing_jobs')
+        .select('user_id')
+        .in('status', ['PENDING', 'FAILED'])
+        .lte('run_after', now)
+        .order('user_id', { ascending: true }),
+    ),
+    supabase.from('automation_settings').select('user_id').eq('is_paused', false).limit(20),
+  ]);
   if (qErr) {
     return NextResponse.json(
       { error: `Failed to scan claimable jobs: ${qErr.message}` },
@@ -70,7 +77,12 @@ async function handleCron(req: NextRequest) {
     );
   }
 
-  const uniqueUserIds = Array.from(new Set(claimableUsers.map((r) => r.user_id)));
+  const uniqueUserIds = Array.from(
+    new Set([
+      ...claimableUsers.map((r) => r.user_id),
+      ...((activeSettings || []) as Array<{ user_id: string }>).map((r) => r.user_id),
+    ]),
+  );
   if (uniqueUserIds.length === 0) {
     return NextResponse.json({
       ok: true,
@@ -89,6 +101,9 @@ async function handleCron(req: NextRequest) {
     succeeded: number;
     failed: number;
     skipped_reason?: string;
+    discovery_inserted?: number;
+    emails_sent?: number;
+    emails_skipped?: number;
   }> = [];
 
   for (const userId of uniqueUserIds.slice(0, 20)) {
@@ -97,12 +112,20 @@ async function handleCron(req: NextRequest) {
         claimUserId: userId,
         enforceRateLimit: true,
       });
+      const discovery = await runDailyCityDiscoveryForUser(supabase, userId).catch(() => null);
+      const outbound = await runDueOutboundEmailSequencesForUser(supabase, userId).catch(() => null);
+
       results.push({
         user_id: userId,
         processed: r.processed,
         succeeded: r.succeeded,
         failed: r.failed,
         skipped_reason: r.skipped_reason,
+        discovery_inserted: discovery
+          ? discovery.verticals_run.reduce((sum, v) => sum + v.inserted, 0)
+          : 0,
+        emails_sent: outbound?.sent ?? 0,
+        emails_skipped: outbound?.skipped ?? 0,
       });
     } catch (err) {
       results.push({
