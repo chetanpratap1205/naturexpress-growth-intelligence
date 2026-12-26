@@ -63,31 +63,44 @@ export default function SettingsPage() {
     e.preventDefault();
     setSaving(true);
     setNotice(null);
-    await fetch('/api/settings', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        founder_name: prefs.founder_name,
-        company_name: prefs.company_name,
-        founder_bio: prefs.founder_bio,
-        default_language: prefs.default_language,
-        ai_provider: prefs.ai_provider,
-        gemini_model: prefs.gemini_model,
-        signature_line: prefs.signature_line,
-        daily_outreach_target: Number(prefs.daily_outreach_target || 15),
-      }),
-    });
-    setSaving(false);
-    setNotice('Workspace preferences saved.');
-    await load();
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          founder_name: prefs.founder_name,
+          company_name: prefs.company_name,
+          founder_bio: prefs.founder_bio,
+          default_language: prefs.default_language,
+          ai_provider: prefs.ai_provider,
+          gemini_model: prefs.gemini_model,
+          signature_line: prefs.signature_line,
+          daily_outreach_target: Number(prefs.daily_outreach_target || 15),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to save preferences');
+      setNotice('Workspace preferences saved.');
+      await load();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Failed to save preferences.');
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function purgeData() {
     const typed = prompt('Type PURGE_ALL_DATA to permanently delete all contacts, drafts, conversations, and logs:');
     if (typed !== 'PURGE_ALL_DATA') return;
-    await fetch('/api/export?confirm=PURGE_ALL_DATA', { method: 'DELETE' });
-    setNotice('All workspace data has been purged.');
-    await load();
+    try {
+      const res = await fetch('/api/export?confirm=PURGE_ALL_DATA', { method: 'DELETE' });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to purge data');
+      setNotice('All workspace data has been purged.');
+      await load();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Failed to purge data.');
+    }
   }
 
   if (!data) return <div className="p-8 text-sm text-slate-500">Loading settings...</div>;
@@ -160,7 +173,7 @@ export default function SettingsPage() {
           <ol className="list-decimal list-inside space-y-1 leading-relaxed">
             <li>Copy <code>.env.example</code> to <code>.env.local</code> (never commit secrets).</li>
             <li>Set <code>GEMINI_API_KEY</code> (recommended) and <code>NRI_GEMINI_MODEL=gemini-3.5-flash-lite</code> (verified 1.1s fast structured output; <code>gemini-4-hydrogen</code> supported for high-depth calls with higher latency/cost).</li>
-            <li>Create a Supabase project, run <code>001_initial_schema.sql</code>, <code>002_audit_enhancements.sql</code>, and <code>003_phase2_automation_discovery.sql</code> in the SQL Editor, and set <code>NEXT_PUBLIC_SUPABASE_URL</code> + <code>NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY</code> (or <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code>).</li>
+            <li>Create a Supabase project, run migrations <code>001_initial_schema.sql</code> through <code>007_outreach_engine.sql</code> in the SQL Editor, and set <code>NEXT_PUBLIC_SUPABASE_URL</code> + <code>NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY</code> (or <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code>).</li>
             <li>Monitor durable background processing jobs, retries, rate limits, and Gemini costs inside the <strong>Automation Centre</strong>.</li>
           </ol>
         </div>

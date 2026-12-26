@@ -117,9 +117,21 @@ export default function AutomationPage() {
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Action failed');
+      const summaryParts: string[] = [];
+      if (typeof json.enqueued === 'number') summaryParts.push(`${json.enqueued} enqueued`);
+      if (typeof json.processed === 'number') summaryParts.push(`${json.processed} processed`);
+      if (typeof json.succeeded === 'number') summaryParts.push(`${json.succeeded} succeeded`);
+      if (typeof json.failed === 'number' && json.failed > 0) summaryParts.push(`${json.failed} failed`);
+      if (typeof json.retried === 'number') summaryParts.push(`${json.retried} retried`);
+      if (action === 'pause') summaryParts.push('engine paused');
+      if (action === 'resume') summaryParts.push('engine resumed');
       setNotice({
         type: json.skipped_reason ? 'err' : 'ok',
-        text: json.skipped_reason || `Action "${action.replace(/_/g, ' ')}" completed: ${JSON.stringify(json)}`,
+        text:
+          json.skipped_reason ||
+          (summaryParts.length > 0
+            ? `Action "${action.replace(/_/g, ' ')}" completed: ${summaryParts.join(' · ')}.`
+            : `Action "${action.replace(/_/g, ' ')}" completed successfully.`),
       });
       await load();
     } catch (err) {

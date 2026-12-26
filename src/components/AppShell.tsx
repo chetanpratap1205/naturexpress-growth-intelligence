@@ -20,6 +20,7 @@ import {
   Radar,
   Zap,
   BookOpen,
+  MessageCircle,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -28,6 +29,7 @@ const NAV_ITEMS = [
   { href: '/quick-paste', label: 'Quick Paste', icon: Zap },
   { href: '/contacts', label: 'Connections', icon: Users },
   { href: '/outreach', label: 'Outreach Workspace', icon: Send },
+  { href: '/whatsapp', label: 'WhatsApp Queue', icon: MessageCircle },
   { href: '/conversations', label: 'Conversations', icon: MessageSquareText },
   { href: '/discovery', label: 'Target Discovery', icon: Radar },
   { href: '/investors', label: 'Investor Pipeline', icon: Landmark },

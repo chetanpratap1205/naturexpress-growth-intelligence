@@ -104,10 +104,11 @@ export async function GET() {
       ]);
 
       const contacts = contactsRes.data;
+      const contactIds = new Set(contacts.map((c) => c.id));
       const contactMap = new Map(contacts.map((c) => [c.id, c.full_name]));
-      const scores = scoresRes.data;
+      const scores = scoresRes.data.filter((s) => contactIds.has(s.contact_id));
       const scoredSet = new Set(scores.map((s) => s.contact_id));
-      const drafts = draftsRes.data;
+      const drafts = draftsRes.data.filter((d) => contactIds.has(d.contact_id));
       const logs = logsRes.data || [];
       const jobs = (jobsRes.data || []) as Array<Record<string, unknown>>;
       const fus = fuRes.data;
@@ -292,7 +293,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json(res);
       }
       if (body.action === 'retry_failed' || body.action === 'retry_job') {
-        let q = supabase.from('processing_jobs').update({ status: 'PENDING', attempts: 0, locked_by: null, locked_at: null, run_after: new Date().toISOString() }).eq('user_id', session.userId);
+        let q = supabase.from('processing_jobs').update({ status: 'PENDING', attempts: 0, locked_by: null, locked_at: null, run_after: new Date().toISOString() }, { count: 'exact' }).eq('user_id', session.userId);
         if (body.action === 'retry_job' && body.job_id) q = q.eq('id', body.job_id);
         else q = q.in('status', ['FAILED', 'DEAD_LETTER']);
         const { count } = await q.select('id');

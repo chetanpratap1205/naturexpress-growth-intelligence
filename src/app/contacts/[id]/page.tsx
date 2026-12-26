@@ -180,29 +180,45 @@ export default function ContactDetailPage({
   }
 
   async function updateStage(workflow_status: WorkflowStatus) {
-    await fetch(`/api/contacts/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workflow_status }),
-    });
-    await load();
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/contacts/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workflow_status }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to update stage');
+      setNotice(`Stage updated to ${WORKFLOW_STATUS_LABELS[workflow_status]}.`);
+      await load();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Failed to update stage.');
+    }
   }
 
   async function saveNotes() {
     setBusy('notes');
-    const numericDeal = dealValueDraft.trim() ? Number(dealValueDraft.replace(/,/g, '')) : null;
-    await fetch(`/api/contacts/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        existing_conversation_notes: notesDraft,
-        deal_value_inr: numericDeal !== null && Number.isFinite(numericDeal) && numericDeal >= 0 ? numericDeal : null,
-        meeting_scheduled: meetingDraft,
-      }),
-    });
-    setNotice('Notes, deal value & meeting status saved.');
-    setBusy(null);
-    await load();
+    setNotice(null);
+    try {
+      const numericDeal = dealValueDraft.trim() ? Number(dealValueDraft.replace(/,/g, '')) : null;
+      const res = await fetch(`/api/contacts/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          existing_conversation_notes: notesDraft,
+          deal_value_inr: numericDeal !== null && Number.isFinite(numericDeal) && numericDeal >= 0 ? numericDeal : null,
+          meeting_scheduled: meetingDraft,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to save contact updates');
+      setNotice('Notes, deal value & meeting status saved.');
+      await load();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Failed to save contact updates.');
+    } finally {
+      setBusy(null);
+    }
   }
 
   async function analyzeReply(e: React.FormEvent) {
@@ -237,18 +253,26 @@ export default function ContactDetailPage({
   async function addFollowUp(e: React.FormEvent) {
     e.preventDefault();
     if (!fuTitle.trim()) return;
-    await fetch('/api/follow-ups', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contact_id: id,
-        title: fuTitle,
-        due_date: fuDate,
-        priority: data?.contact.latest_score?.outreach_priority || 'Medium',
-      }),
-    });
-    setFuTitle('');
-    await load();
+    setNotice(null);
+    try {
+      const res = await fetch('/api/follow-ups', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contact_id: id,
+          title: fuTitle,
+          due_date: fuDate,
+          priority: data?.contact.latest_score?.outreach_priority || 'Medium',
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to schedule follow-up');
+      setFuTitle('');
+      setNotice('Follow-up scheduled.');
+      await load();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Failed to schedule follow-up.');
+    }
   }
 
   async function deleteContact() {

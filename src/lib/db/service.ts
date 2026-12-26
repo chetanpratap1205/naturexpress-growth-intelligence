@@ -49,6 +49,7 @@ import type {
 } from '@/lib/constants';
 import {
   clampScore,
+  matchesProductQuery,
   newId,
   normalizeCompanyName,
   normalizeFullName,
@@ -191,7 +192,8 @@ export function getFounderCommandCentre(userId: string) {
     .filter(
       (c) =>
         c.workflow_status !== 'NOT_INTERESTED' &&
-        c.classifications.some((cl) => cl.category === 'Doctor Diary Sales') &&
+        (c.latest_score?.recommended_product === 'Doctor Diary' ||
+          c.classifications.some((cl) => cl.category === 'Doctor Diary Sales')) &&
         (c.latest_score?.decision_making_authority || 0) >= 65,
     )
     .sort((a, b) => (b.latest_score?.composite_score || 0) - (a.latest_score?.composite_score || 0))
@@ -242,7 +244,12 @@ export function getFounderCommandCentre(userId: string) {
   // Honest conversion ratio by product
   const productStats = ['Doctor Diary', 'TaxoBrain', 'EUDR Compliance', 'Investment & Strategic Partnerships'].map(
     (name) => {
-      const cohort = enriched.filter((c) => c.latest_score?.recommended_product === name);
+      const cohort = enriched.filter((c) => {
+        const rp = c.latest_score?.recommended_product;
+        return name === 'Investment & Strategic Partnerships'
+          ? rp === 'Investment' || rp === name
+          : rp === name;
+      });
       const researched = cohort.filter((c) => Boolean(c.last_researched_at)).length;
       const sent = cohort.filter((c) =>
         ['MANUALLY_SENT', 'REPLIED', 'QUALIFIED', 'CONVERTED'].includes(c.workflow_status),
@@ -452,11 +459,8 @@ export function listContacts(userId: string, opts: ContactQueryOptions = {}): Co
   }
 
   if (opts.product?.trim()) {
-    const p = opts.product.trim().toLowerCase();
-    items = items.filter(
-      (c) =>
-        c.latest_score?.recommended_product?.toLowerCase().includes(p) ||
-        c.classifications.some((cl) => cl.product_id?.toLowerCase() === p || cl.category.toLowerCase().includes(p)),
+    items = items.filter((c) =>
+      matchesProductQuery(opts.product!, c.latest_score?.recommended_product, c.classifications),
     );
   }
 

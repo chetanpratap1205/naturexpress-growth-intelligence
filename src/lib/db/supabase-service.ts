@@ -27,6 +27,7 @@ import type {
   AIAnalysisLogRecord,
   ContactClassificationRecord,
   ContactRecord,
+  ContactResearchRecord,
   ConversationMessageRecord,
   ConversationRecord,
   DashboardMetrics,
@@ -42,6 +43,7 @@ import type {
 import { getRuntimeEnvSummary } from '@/lib/env';
 import {
   clampScore,
+  matchesProductQuery,
   normalizeCompanyName,
   normalizeEmail,
   normalizeFullName,
@@ -83,6 +85,7 @@ function hydrateEnriched(
   investors: InvestorProfileRecord[],
   followUps: FollowUpRecord[],
   messages: ConversationMessageRecord[],
+  research: ContactResearchRecord[] = [],
 ): EnrichedContact[] {
   const clsMap = new Map<string, ContactClassificationRecord[]>();
   for (const cl of classifications) {
@@ -106,6 +109,10 @@ function hydrateEnriched(
   }
   const msgCount = new Map<string, number>();
   for (const m of messages) msgCount.set(m.contact_id, (msgCount.get(m.contact_id) || 0) + 1);
+  const researchMap = new Map<string, ContactResearchRecord>();
+  for (const r of research) {
+    if (!researchMap.has(r.contact_id)) researchMap.set(r.contact_id, r);
+  }
 
   return contacts.map((c) => ({
     ...c,
@@ -117,6 +124,7 @@ function hydrateEnriched(
     investor_profile: invMap.get(c.id) || null,
     pending_follow_ups: (fuMap.get(c.id) || []).sort((a, b) => a.due_date.localeCompare(b.due_date)),
     conversation_count: msgCount.get(c.id) || 0,
+    latest_research: researchMap.get(c.id) || null,
   }));
 }
 
@@ -223,6 +231,7 @@ async function sbLoadUserSnapshot(supabase: SupabaseClient, userId: string) {
     invRes,
     actRes,
     logsRes,
+    researchRes,
   ] = await Promise.all([
     fetchAllRows<ContactRecord>(() =>
       supabase.from('contacts').select('*').eq('user_id', userId).is('archived_at', null).order('created_at', { ascending: false }).order('id', { ascending: true }),
@@ -250,6 +259,9 @@ async function sbLoadUserSnapshot(supabase: SupabaseClient, userId: string) {
     ),
     supabase.from('outreach_activities').select('*').eq('user_id', userId).order('created_at', { ascending: false }).limit(25),
     supabase.from('ai_analysis_logs').select('*').eq('user_id', userId).order('created_at', { ascending: false }).limit(100),
+    fetchAllRows<ContactResearchRecord>(() =>
+      supabase.from('contact_research').select('*').eq('user_id', userId).order('researched_at', { ascending: false }).order('id', { ascending: true }),
+    ),
   ]);
 
   const contacts = contactsRes.data;
@@ -262,6 +274,7 @@ async function sbLoadUserSnapshot(supabase: SupabaseClient, userId: string) {
   const investors = invRes.data;
   const activities = (actRes.data || []) as OutreachActivityRecord[];
   const aiLogs = (logsRes.data || []) as AIAnalysisLogRecord[];
+  const research = researchRes.error ? [] : researchRes.data;
 
   const enriched = hydrateEnriched(
     contacts,
@@ -271,6 +284,7 @@ async function sbLoadUserSnapshot(supabase: SupabaseClient, userId: string) {
     investors,
     followUps,
     messages,
+    research,
   );
 
   return {
@@ -295,36 +309,58 @@ export async function sbGetDashboardData(supabase: SupabaseClient, userId: strin
   const contactMap = new Map(contacts.map((c) => [c.id, c]));
   const today = todayDateStr();
 
+  const activeScores = scores.filter((s) => contactIds.has(s.contact_id));
+  const activeDrafts = drafts.filter((d) => contactIds.has(d.contact_id));
+  const activeConversations = conversations.filter((cv) => contactIds.has(cv.contact_id));
+  const activeMessages = messages.filter((m) => contactIds.has(m.contact_id));
+  const activeInvestors = investors.filter((ip) => contactIds.has(ip.contact_id));
+
   const catSet = (category: string) =>
     new Set(classifications.filter((c) => contactIds.has(c.contact_id) && c.category === category).map((c) => c.contact_id));
+
+  const productProspectSet = (category: string, scoreProductNames: string[]) => {
+    const ids = catSet(category);
+    for (const s of activeScores) {
+      if (s.recommended_product && scoreProductNames.includes(s.recommended_product)) {
+        ids.add(s.contact_id);
+      }
+    }
+    return ids;
+  };
 
   const pipelineByStatus = {} as Record<WorkflowStatus, number>;
   for (const st of WORKFLOW_STATUSES) pipelineByStatus[st] = 0;
   for (const c of contacts) pipelineByStatus[c.workflow_status] = (pipelineByStatus[c.workflow_status] || 0) + 1;
 
-  const outboundIds = new Set(messages.filter((m) => m.direction === 'outbound').map((m) => m.contact_id));
-  const confirmedDraftIds = new Set(drafts.filter((d) => d.approval_status === 'MANUALLY_SENT').map((d) => d.contact_id));
+  const outboundIds = new Set(activeMessages.filter((m) => m.direction === 'outbound').map((m) => m.contact_id));
+  const inboundIds = new Set(activeMessages.filter((m) => m.direction === 'inbound').map((m) => m.contact_id));
+  const confirmedDraftIds = new Set(activeDrafts.filter((d) => d.approval_status === 'MANUALLY_SENT').map((d) => d.contact_id));
   const messagesManuallySent = new Set([
     ...contacts.filter((c) => c.workflow_status === 'MANUALLY_SENT').map((c) => c.id),
     ...outboundIds,
     ...confirmedDraftIds,
   ]).size;
 
+  // Honest replies count: only contacts explicitly marked REPLIED/QUALIFIED/CONVERTED or with a real inbound message.
+  // Never count outbound-only conversation threads as replies!
   const repliesReceived = contacts.filter(
     (c) =>
       ['REPLIED', 'QUALIFIED', 'CONVERTED'].includes(c.workflow_status) ||
-      conversations.some((cv) => cv.contact_id === c.id && cv.last_message_at !== null),
+      inboundIds.has(c.id),
   ).length;
 
   const interestedProspects = new Set([
     ...contacts.filter((c) => ['QUALIFIED', 'CONVERTED'].includes(c.workflow_status)).map((c) => c.id),
-    ...conversations.filter((cv) => cv.interest_level === 'High' || cv.interest_level === 'Medium').map((cv) => cv.contact_id),
+    ...activeConversations.filter((cv) => cv.interest_level === 'High' || cv.interest_level === 'Medium').map((cv) => cv.contact_id),
   ]).size;
 
-  const investorIds = new Set([...catSet('Investor'), ...contacts.filter((c) => c.is_investor).map((c) => c.id)]);
+  const investorIds = new Set([
+    ...productProspectSet('Investor', ['Investment', 'Investment & Strategic Partnerships']),
+    ...contacts.filter((c) => c.is_investor).map((c) => c.id),
+  ]);
   const investmentConversations = new Set([
-    ...conversations.filter((cv) => cv.intent_type === 'investment').map((cv) => cv.contact_id),
-    ...investors.filter((ip) => ['IN_CONVERSATION', 'MEETING_BOOKED', 'COMMITTED'].includes(ip.stage_status)).map((ip) => ip.contact_id),
+    ...activeConversations.filter((cv) => cv.intent_type === 'investment' && inboundIds.has(cv.contact_id)).map((cv) => cv.contact_id),
+    ...activeInvestors.filter((ip) => ['IN_CONVERSATION', 'MEETING_BOOKED', 'COMMITTED'].includes(ip.stage_status)).map((ip) => ip.contact_id),
   ]).size;
 
   const pendingFollowUps = followUps
@@ -337,17 +373,18 @@ export async function sbGetDashboardData(supabase: SupabaseClient, userId: strin
 
   const metrics: DashboardMetrics = {
     total_imported_contacts: contacts.length,
-    contacts_analyzed: new Set(scores.map((s) => s.contact_id)).size,
-    high_priority_opportunities: scores.filter((s) => s.outreach_priority === 'High').length,
-    doctor_diary_prospects: catSet('Doctor Diary Sales').size,
-    taxobrain_prospects: catSet('TaxoBrain Sales').size,
-    eudr_prospects: catSet('EUDR Sales').size,
+    contacts_analyzed: new Set(activeScores.map((s) => s.contact_id)).size,
+    high_priority_opportunities: activeScores.filter((s) => s.outreach_priority === 'High').length,
+    doctor_diary_prospects: productProspectSet('Doctor Diary Sales', ['Doctor Diary']).size,
+    taxobrain_prospects: productProspectSet('TaxoBrain Sales', ['TaxoBrain']).size,
+    eudr_prospects: productProspectSet('EUDR Sales', ['EUDR Compliance']).size,
     investor_prospects: investorIds.size,
     partnership_prospects: catSet('Strategic Partnership').size,
     distribution_prospects: catSet('Distribution / Channel Partner').size,
     ecosystem_prospects: catSet('Incubator / Government Ecosystem').size,
-    messages_prepared: drafts.length,
-    messages_approved: drafts.filter((d) => ['APPROVED', 'MANUALLY_SENT'].includes(d.approval_status)).length,
+    // Prepared = active drafts awaiting review (DRAFT or EDITED), NOT already-sent drafts.
+    messages_prepared: activeDrafts.filter((d) => d.approval_status === 'DRAFT' || d.approval_status === 'EDITED').length,
+    messages_approved: activeDrafts.filter((d) => ['APPROVED', 'MANUALLY_SENT'].includes(d.approval_status)).length,
     messages_manually_sent: messagesManuallySent,
     replies_received: repliesReceived,
     interested_prospects: interestedProspects,
@@ -366,16 +403,20 @@ export async function sbGetDashboardData(supabase: SupabaseClient, userId: strin
     .sort((a, b) => (b.latest_score?.composite_score || 0) - (a.latest_score?.composite_score || 0));
 
   const topCa = enriched.filter((c) => c.workflow_status !== 'NOT_INTERESTED' && (c.latest_score?.recommended_product === 'TaxoBrain' || c.classifications.some((cl) => cl.category === 'TaxoBrain Sales'))).sort((a, b) => (b.latest_score?.composite_score || 0) - (a.latest_score?.composite_score || 0)).slice(0, 5);
-  const clinicOwners = enriched.filter((c) => c.workflow_status !== 'NOT_INTERESTED' && c.classifications.some((cl) => cl.category === 'Doctor Diary Sales') && (c.latest_score?.decision_making_authority || 0) >= 65).sort((a, b) => (b.latest_score?.composite_score || 0) - (a.latest_score?.composite_score || 0)).slice(0, 5);
+  const clinicOwners = enriched.filter((c) => c.workflow_status !== 'NOT_INTERESTED' && (c.latest_score?.recommended_product === 'Doctor Diary' || c.classifications.some((cl) => cl.category === 'Doctor Diary Sales')) && (c.latest_score?.decision_making_authority || 0) >= 65).sort((a, b) => (b.latest_score?.composite_score || 0) - (a.latest_score?.composite_score || 0)).slice(0, 5);
   const eudrIntroducers = enriched.filter((c) => c.workflow_status !== 'NOT_INTERESTED' && (c.latest_score?.recommended_product === 'EUDR Compliance' || c.classifications.some((cl) => cl.category === 'EUDR Sales'))).sort((a, b) => (b.latest_score?.composite_score || 0) - (a.latest_score?.composite_score || 0)).slice(0, 5);
   const topInvestors = enriched.filter((c) => c.is_investor && c.workflow_status !== 'NOT_INTERESTED').sort((a, b) => (b.investor_profile?.fit_score ?? b.latest_score?.investment_relevance ?? 0) - (a.investor_profile?.fit_score ?? a.latest_score?.investment_relevance ?? 0)).slice(0, 5);
   const repliedUnfollowed = enriched.filter((c) => c.workflow_status === 'REPLIED');
 
   const productStats = PRODUCT_CATALOG.map((p) => {
-    const cohort = enriched.filter((c) => c.latest_score?.recommended_product === p.name);
+    const matchesProd = (rp?: string | null) =>
+      p.id === 'investment-partnerships'
+        ? rp === 'Investment' || rp === p.name
+        : rp === p.name;
+    const cohort = enriched.filter((c) => matchesProd(c.latest_score?.recommended_product));
     const researched = cohort.filter((c) => Boolean(c.last_researched_at)).length;
     const sent = cohort.filter((c) => ['MANUALLY_SENT', 'REPLIED', 'QUALIFIED', 'CONVERTED'].includes(c.workflow_status)).length;
-    const replies = cohort.filter((c) => ['REPLIED', 'QUALIFIED', 'CONVERTED'].includes(c.workflow_status)).length;
+    const replies = cohort.filter((c) => ['REPLIED', 'QUALIFIED', 'CONVERTED'].includes(c.workflow_status) || inboundIds.has(c.id)).length;
     const qualified = cohort.filter((c) => ['QUALIFIED', 'CONVERTED'].includes(c.workflow_status)).length;
     const meetings = cohort.filter((c) => c.meeting_scheduled).length;
     const converted = cohort.filter((c) => c.workflow_status === 'CONVERTED' && !c.is_investor).length;
@@ -477,8 +518,9 @@ export async function sbListContacts(
     items = items.filter((c) => [c.full_name, c.company_name, c.current_designation, c.industry, c.location, c.existing_conversation_notes, (c.tags || []).join(' '), c.classifications.map((cl) => cl.category).join(' ')].filter(Boolean).some((v) => String(v).toLowerCase().includes(q)));
   }
   if (opts.product?.trim()) {
-    const p = opts.product.trim().toLowerCase();
-    items = items.filter((c) => c.latest_score?.recommended_product?.toLowerCase().includes(p) || c.classifications.some((cl) => cl.product_id?.toLowerCase() === p || cl.category.toLowerCase().includes(p)));
+    items = items.filter((c) =>
+      matchesProductQuery(opts.product!, c.latest_score?.recommended_product, c.classifications),
+    );
   }
   if (opts.category?.trim()) items = items.filter((c) => c.classifications.some((cl) => cl.category === opts.category));
   if (opts.industry?.trim()) items = items.filter((c) => (c.industry || '').toLowerCase() === opts.industry!.toLowerCase());

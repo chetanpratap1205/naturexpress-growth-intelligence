@@ -172,3 +172,44 @@ export function priorityFromComposite(score: number): 'High' | 'Medium' | 'Low' 
 export function sanitizeCsvDownloadFilename(name: string): string {
   return name.replace(/[^a-zA-Z0-9._-]/g, '-');
 }
+
+/**
+ * Matches a product filter query (slug like "doctor-diary" or label like "Doctor Diary" / "eudr")
+ * against a contact's recommended_product and classification product_id/category.
+ */
+export function matchesProductQuery(
+  query: string,
+  recommendedProduct?: string | null,
+  classifications?: Array<{ product_id?: string | null; category?: string | null }>,
+): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const norm = (v?: string | null) =>
+    (v || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  const nq = norm(q);
+  const aliases: string[] = [nq];
+  if (nq === 'doctor diary') aliases.push('doctor diary sales');
+  else if (nq === 'taxobrain') aliases.push('taxobrain sales');
+  else if (nq === 'eudr compliance' || nq === 'eudr') aliases.push('eudr compliance', 'eudr sales', 'eudr');
+  else if (nq === 'investment partnerships' || nq === 'investment') {
+    aliases.push('investment', 'investment strategic partnerships', 'investor');
+  }
+
+  const rp = norm(recommendedProduct);
+  if (rp && aliases.some((a) => rp === a || rp.includes(a) || a.includes(rp))) {
+    return true;
+  }
+
+  if (classifications?.length) {
+    for (const cl of classifications) {
+      const pid = norm(cl.product_id);
+      const cat = norm(cl.category);
+      if (pid && (pid === nq || aliases.some((a) => pid === a))) return true;
+      if (cat && aliases.some((a) => cat === a || cat.includes(a))) return true;
+    }
+  }
+  return false;
+}

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ExternalLink, ShieldAlert, Landmark } from 'lucide-react';
+import { ExternalLink, ShieldAlert, Landmark, Search, RefreshCw, AlertTriangle } from 'lucide-react';
 import { PageHeader, PriorityBadge } from '@/components/Badges';
 import {
   INVESTOR_STAGE_LABELS,
@@ -18,6 +18,9 @@ export default function InvestorsPage() {
   const router = useRouter();
   const [investors, setInvestors] = useState<EnrichedContact[]>([]);
   const [typeFilter, setTypeFilter] = useState<string>('');
+  const [stageFilter, setStageFilter] = useState<string>('');
+  const [search, setSearch] = useState<string>('');
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<EnrichedContact | null>(null);
   const [form, setForm] = useState({
@@ -35,8 +38,9 @@ export default function InvestorsPage() {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
-      const res = await fetch('/api/contacts?investorsOnly=true&pageSize=100&sortBy=composite_score&sortDir=desc', {
+      const res = await fetch('/api/contacts?investorsOnly=true&pageSize=200&sortBy=composite_score&sortDir=desc', {
         cache: 'no-store',
       });
       if (res.status === 401) {
@@ -44,7 +48,10 @@ export default function InvestorsPage() {
         return;
       }
       const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to load investor pipeline');
       setInvestors(data.items || []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load investor pipeline');
     } finally {
       setLoading(false);
     }
@@ -76,32 +83,59 @@ export default function InvestorsPage() {
   async function saveEdit(e: React.FormEvent) {
     e.preventDefault();
     if (!editing) return;
-    await fetch(`/api/contacts/${editing.id}/investor`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        investor_type: form.investor_type,
-        investment_stage: form.investment_stage || null,
-        typical_cheque_size: form.typical_cheque_size || null,
-        cheque_size_verified: form.cheque_size_verified,
-        sector_preferences: form.sector_preferences
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
-        geography: form.geography || null,
-        portfolio_relevance: form.portfolio_relevance || null,
-        founder_accessibility: form.founder_accessibility,
-        stage_status: form.stage_status,
-        strategic_value_notes: form.strategic_value_notes || null,
-      }),
-    });
-    setEditing(null);
-    await load();
+    setError(null);
+    try {
+      const res = await fetch(`/api/contacts/${editing.id}/investor`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          investor_type: form.investor_type,
+          investment_stage: form.investment_stage || null,
+          typical_cheque_size: form.typical_cheque_size || null,
+          cheque_size_verified: form.cheque_size_verified,
+          sector_preferences: form.sector_preferences
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean),
+          geography: form.geography || null,
+          portfolio_relevance: form.portfolio_relevance || null,
+          founder_accessibility: form.founder_accessibility,
+          stage_status: form.stage_status,
+          strategic_value_notes: form.strategic_value_notes || null,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to save investor profile');
+      setEditing(null);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save investor profile');
+    }
   }
 
-  const filtered = typeFilter
-    ? investors.filter((i) => i.investor_profile?.investor_type === typeFilter)
-    : investors;
+  const filtered = investors.filter((i) => {
+    if (typeFilter && (i.investor_profile?.investor_type || 'Angel Investor') !== typeFilter) return false;
+    if (stageFilter && (i.investor_profile?.stage_status || 'IDENTIFIED') !== stageFilter) return false;
+    if (search.trim()) {
+      const q = search.trim().toLowerCase();
+      return [
+        i.full_name,
+        i.company_name,
+        i.current_designation,
+        i.location,
+        i.investor_profile?.geography,
+        (i.investor_profile?.sector_preferences || []).join(' '),
+      ]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q));
+    }
+    return true;
+  });
+
+  const unverifiedCount = investors.filter((i) => !i.investor_profile?.cheque_size_verified && !i.investor_profile?.investment_stage).length;
+  const inConvoCount = investors.filter((i) => ['IN_CONVERSATION', 'MEETING_BOOKED', 'COMMITTED'].includes(i.investor_profile?.stage_status || '')).length;
+  const meetingCount = investors.filter((i) => i.investor_profile?.stage_status === 'MEETING_BOOKED' || i.meeting_scheduled).length;
+  const committedCount = investors.filter((i) => i.investor_profile?.stage_status === 'COMMITTED').length;
 
   return (
     <div>
@@ -110,6 +144,13 @@ export default function InvestorsPage() {
         subtitle="Dedicated capital-raising & ecosystem workspace — completely separated from SaaS customer acquisition."
         actions={
           <div className="flex items-center gap-2">
+            <button
+              onClick={() => load()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Refresh
+            </button>
             <Link
               href="/playbook"
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
@@ -125,6 +166,68 @@ export default function InvestorsPage() {
           </div>
         }
       />
+
+      {error && (
+        <div className="mb-4 p-3 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center gap-2">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          {error}
+        </div>
+      )}
+
+      {/* Investor Pipeline KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
+        <div className="bg-white border border-slate-200 border-t-2 border-t-blue-600 rounded-md p-3">
+          <div className="text-[10px] uppercase font-semibold text-slate-500">Total Investors</div>
+          <div className="text-xl font-semibold tabular-nums text-slate-900 mt-0.5">{investors.length}</div>
+        </div>
+        <div className="bg-white border border-slate-200 border-t-2 border-t-amber-500 rounded-md p-3">
+          <div className="text-[10px] uppercase font-semibold text-slate-500">Needs Verification</div>
+          <div className="text-xl font-semibold tabular-nums text-amber-700 mt-0.5">{unverifiedCount}</div>
+        </div>
+        <div className="bg-white border border-slate-200 border-t-2 border-t-indigo-600 rounded-md p-3">
+          <div className="text-[10px] uppercase font-semibold text-slate-500">In Conversation</div>
+          <div className="text-xl font-semibold tabular-nums text-slate-900 mt-0.5">{inConvoCount}</div>
+        </div>
+        <div className="bg-white border border-slate-200 border-t-2 border-t-emerald-600 rounded-md p-3">
+          <div className="text-[10px] uppercase font-semibold text-slate-500">Meetings Booked</div>
+          <div className="text-xl font-semibold tabular-nums text-emerald-700 mt-0.5">{meetingCount}</div>
+        </div>
+        <div className="bg-white border border-slate-200 border-t-2 border-t-emerald-700 rounded-md p-3">
+          <div className="text-[10px] uppercase font-semibold text-slate-500">Committed</div>
+          <div className="text-xl font-semibold tabular-nums text-emerald-800 mt-0.5">{committedCount}</div>
+        </div>
+      </div>
+
+      {/* Search & Stage Filter */}
+      <div className="bg-white border border-slate-200 rounded-md p-3 mb-4 flex flex-col sm:flex-row gap-2.5">
+        <div className="relative flex-1">
+          <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search investor name, firm, location, or sector..."
+            className="w-full rounded border border-slate-300 pl-8 pr-3 py-1.5 text-xs focus:outline-none focus:border-blue-600"
+          />
+        </div>
+        <select
+          value={stageFilter}
+          onChange={(e) => setStageFilter(e.target.value)}
+          className="rounded border border-slate-300 px-3 py-1.5 text-xs bg-white"
+        >
+          <option value="">All Pipeline Stages</option>
+          {INVESTOR_STAGE_STATUSES.map((st) => (
+            <option key={st} value={st}>{INVESTOR_STAGE_LABELS[st]}</option>
+          ))}
+        </select>
+        {(typeFilter || stageFilter || search) && (
+          <button
+            onClick={() => { setTypeFilter(''); setStageFilter(''); setSearch(''); }}
+            className="px-3 py-1.5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700"
+          >
+            Reset Filters
+          </button>
+        )}
+      </div>
 
       <div className="mb-3 p-3.5 rounded-md bg-blue-50 border border-blue-200 text-xs text-blue-900 flex flex-wrap items-center justify-between gap-2">
         <div>

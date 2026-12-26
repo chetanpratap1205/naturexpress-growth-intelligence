@@ -321,13 +321,13 @@ export default function DashboardPage() {
               Network &amp; Qualification
             </div>
             <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">
-              <MetricCard label="Imported Contacts" value={m.total_imported_contacts} href="/contacts" accent="slate" />
-              <MetricCard label="Contacts Analyzed" value={m.contacts_analyzed} href="/contacts" accent="blue" />
-              <MetricCard label="High-Priority Opps" value={m.high_priority_opportunities} href="/contacts?priority=High" accent="blue" />
-              <MetricCard label="Doctor Diary" value={m.doctor_diary_prospects} href="/contacts?product=doctor-diary" />
-              <MetricCard label="TaxoBrain" value={m.taxobrain_prospects} href="/contacts?product=taxobrain" />
-              <MetricCard label="EUDR Prospects" value={m.eudr_prospects} href="/contacts?product=eudr-compliance" />
-              <MetricCard label="Investor Prospects" value={m.investor_prospects} href="/investors" accent="amber" />
+              <MetricCard label="Imported Contacts" value={m.total_imported_contacts} hint="Active non-archived" href="/contacts" accent="slate" />
+              <MetricCard label="Contacts Analyzed" value={m.contacts_analyzed} hint={`${Math.max(0, m.total_imported_contacts - m.contacts_analyzed)} unscored`} href="/contacts" accent="blue" />
+              <MetricCard label="High-Priority Opps" value={m.high_priority_opportunities} hint="Score band: High" href="/contacts?priority=High" accent="blue" />
+              <MetricCard label="Doctor Diary" value={m.doctor_diary_prospects} hint="Clinics & hospitals" href="/contacts?product=doctor-diary" />
+              <MetricCard label="TaxoBrain" value={m.taxobrain_prospects} hint="CA & tax firms" href="/contacts?product=taxobrain" />
+              <MetricCard label="EUDR Prospects" value={m.eudr_prospects} hint="Exporters & trade" href="/contacts?product=eudr-compliance" />
+              <MetricCard label="Investor Prospects" value={m.investor_prospects} hint="Capital track" href="/investors" accent="amber" />
             </div>
           </section>
 
@@ -339,12 +339,28 @@ export default function DashboardPage() {
             <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">
               <MetricCard label="Messages Prepared" value={m.messages_prepared} hint="Drafted awaiting review" href="/outreach" />
               <MetricCard label="Manually Sent" value={m.messages_manually_sent} hint="Founder-confirmed send" href="/contacts?status=MANUALLY_SENT" accent="amber" />
-              <MetricCard label="Replies Received" value={m.replies_received} hint="Logged LinkedIn replies" href="/conversations" accent="blue" />
+              <MetricCard label="Replies Received" value={m.replies_received} hint="Inbound / replied status" href="/conversations" accent="blue" />
               <MetricCard label="Interested Prospects" value={m.interested_prospects} hint="Qualified / Med-High interest" href="/contacts?status=QUALIFIED" accent="blue" />
               <MetricCard label="Meetings Generated" value={m.meetings_generated} accent="emerald" />
               <MetricCard label="Paying Customers" value={m.paying_customers} hint="Non-investor converted" href="/contacts?status=CONVERTED" accent="emerald" />
               <MetricCard label="Investor Convos" value={m.investment_conversations} hint="Separate capital track" href="/investors" accent="emerald" />
             </div>
+            {/* Real Conversion Funnel Bar */}
+            {m.total_imported_contacts > 0 && (() => {
+              const analyzeRate = Math.round((m.contacts_analyzed / m.total_imported_contacts) * 100);
+              const sendRate = m.total_imported_contacts > 0 ? Math.round((m.messages_manually_sent / m.total_imported_contacts) * 100) : 0;
+              const replyRate = m.messages_manually_sent > 0 ? ((m.replies_received / m.messages_manually_sent) * 100).toFixed(1) : '0.0';
+              const winRate = m.messages_manually_sent > 0 ? ((m.paying_customers / m.messages_manually_sent) * 100).toFixed(1) : '0.0';
+              return (
+                <div className="mt-3 px-4 py-2.5 rounded-md bg-white border border-slate-200 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[11px] text-slate-600">
+                  <span className="font-semibold text-slate-800 uppercase tracking-wider text-[10px]">Live Conversion Funnel:</span>
+                  <span>Analyzed: <strong className="tabular-nums text-slate-900">{analyzeRate}%</strong> ({m.contacts_analyzed}/{m.total_imported_contacts})</span>
+                  <span>Sent: <strong className="tabular-nums text-slate-900">{sendRate}%</strong> ({m.messages_manually_sent}/{m.total_imported_contacts})</span>
+                  <span>Reply Rate: <strong className={`tabular-nums ${Number(replyRate) > 0 ? 'text-blue-700' : 'text-slate-900'}`}>{replyRate}%</strong> ({m.replies_received}/{m.messages_manually_sent})</span>
+                  <span>Win Rate: <strong className={`tabular-nums ${Number(winRate) > 0 ? 'text-emerald-700' : 'text-slate-900'}`}>{winRate}%</strong> ({m.paying_customers}/{m.messages_manually_sent})</span>
+                </div>
+              );
+            })()}
           </section>
 
           {/* TODAY'S TOP OPPORTUNITIES — Multi-Factor Daily Priority Engine */}
@@ -384,7 +400,8 @@ export default function DashboardPage() {
                           </Link>
                           <PriorityBadge priority={opp.priority_band} />
                           <ConfidenceBadge level={opp.confidence_level} />
-                          <AiSourceBadge isFallback={opp.is_fallback} />
+                          <AiSourceBadge isFallback={opp.is_fallback} source={opp.analysis_source} />
+                          <StatusBadge status={opp.workflow_status} />
                         </div>
                         <div className="text-slate-500 mt-0.5 truncate">
                           {[opp.current_designation, opp.company_name].filter(Boolean).join(' · ') || 'Role pending'}
@@ -393,6 +410,9 @@ export default function DashboardPage() {
                       <div className="text-right shrink-0">
                         <div className="text-lg font-semibold tabular-nums text-blue-600 leading-none">{opp.priority_score}</div>
                         <div className="text-[10px] text-slate-400 mt-0.5">{opp.recommended_product}</div>
+                        {typeof opp.raw_composite_score === 'number' && opp.raw_composite_score !== opp.priority_score && (
+                          <div className="text-[9px] text-slate-400 tabular-nums">Fit {opp.raw_composite_score}</div>
+                        )}
                       </div>
                     </div>
 

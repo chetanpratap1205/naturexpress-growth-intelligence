@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { runReplyAgent } from '@/lib/ai/reply-agent';
+import { runReplyAgent, stripQuotedEmailReply } from '@/lib/ai/reply-agent';
 import { getOutreachFromAddress, sendResendEmail, verifySvixWebhookSignature } from '@/lib/channels/resend';
 import { createSupabaseAdminClient, isSupabaseServiceRoleConfigured } from '@/lib/db/supabase-admin';
 import { nowIso } from '@/lib/utils';
@@ -53,7 +53,8 @@ export async function POST(req: NextRequest) {
   }
 
   const senderEmail = extractEmailAddress(event.data?.from);
-  const incomingText = (event.data?.text || '').trim();
+  const rawIncomingText = (event.data?.text || '').trim();
+  const incomingText = stripQuotedEmailReply(rawIncomingText);
   const subject = event.data?.subject || 'Re: NatureXpress';
 
   if (!senderEmail || !incomingText) {

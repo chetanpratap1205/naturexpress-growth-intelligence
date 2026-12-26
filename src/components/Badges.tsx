@@ -51,11 +51,33 @@ export function ConfidenceBadge({ level }: { level?: ConfidenceLevel | null }) {
   );
 }
 
-export function AiSourceBadge({ isFallback, provider }: { isFallback?: boolean; provider?: string }) {
-  if (isFallback || provider === 'rules_baseline') {
+export function AiSourceBadge({
+  isFallback,
+  provider,
+  source,
+}: {
+  isFallback?: boolean;
+  provider?: string;
+  source?: string | null;
+}) {
+  if (source === 'user_verified') {
+    return (
+      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
+        User Verified
+      </span>
+    );
+  }
+  if (isFallback || provider === 'rules_baseline' || source === 'rules_baseline') {
     return (
       <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 text-amber-700 border border-amber-200 whitespace-nowrap">
         Rules Fallback
+      </span>
+    );
+  }
+  if (provider === 'openai') {
+    return (
+      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200 whitespace-nowrap">
+        OpenAI
       </span>
     );
   }

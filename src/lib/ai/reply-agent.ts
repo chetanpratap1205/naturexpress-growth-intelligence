@@ -43,8 +43,41 @@ export function resolveBrainForProduct(product?: string | null): ProductBrainEnt
   return PRODUCT_BRAIN['taxobrain'];
 }
 
+/**
+ * Strips quoted parent email threads (Gmail, Outlook, Apple Mail) so keyword-based
+ * intent classification (especially "unsubscribe"/"stop") inspects ONLY what the
+ * prospect actually wrote — never our own quoted footer.
+ */
+export function stripQuotedEmailReply(raw: string): string {
+  const normalized = (raw || '').replace(/\r\n/g, '\n').trim();
+  if (!normalized) return '';
+
+  const splitPatterns = [
+    /\n\s*On\s+.+?\s+wrote:\s*$/im,
+    /\n\s*On\s+.+?wrote:\s*\n/i,
+    /\n\s*-{2,}\s*Original Message\s*-{2,}/i,
+    /\n\s*_{10,}\s*\n/,
+    /\n\s*From:\s+.+\n\s*(?:Sent|Date):\s+.+/i,
+  ];
+
+  let cut = normalized;
+  for (const re of splitPatterns) {
+    const m = cut.match(re);
+    if (m && typeof m.index === 'number' && m.index > 0) {
+      cut = cut.slice(0, m.index).trim();
+    }
+  }
+
+  // Drop leading/trailing quoted lines (`> ...`) while keeping real reply text
+  const unquotedLines = cut.split('\n').filter((line) => !line.trimStart().startsWith('>'));
+  const result = unquotedLines.join('\n').trim();
+
+  // Safety fallback: if stripping removed everything, return original so a bare reply still classifies
+  return result || normalized;
+}
+
 export function classifyReplyIntentDeterministic(text: string): { intent: ReplyIntent; confidence: number } {
-  const t = text.toLowerCase();
+  const t = stripQuotedEmailReply(text).toLowerCase();
 
   if (/\b(unsubscribe|remove me|stop emailing|do not contact|don't email|opt out|take me off)\b/.test(t)) {
     return { intent: 'unsubscribe_or_stop', confidence: 0.98 };
@@ -137,7 +170,8 @@ export async function runReplyAgent(params: {
 }): Promise<ReplyAgentOutput> {
   const mode = params.mode || getReplyAutoMode();
   const brain = resolveBrainForProduct(params.product);
-  const { intent, confidence } = classifyReplyIntentDeterministic(params.incomingMessage);
+  const cleanedIncoming = stripQuotedEmailReply(params.incomingMessage);
+  const { intent, confidence } = classifyReplyIntentDeterministic(cleanedIncoming);
 
   // Hard deterministic routing for stop/unsubscribe/not interested/angry/negotiation
   if (intent === 'unsubscribe_or_stop') {

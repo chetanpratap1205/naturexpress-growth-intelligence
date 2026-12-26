@@ -95,7 +95,12 @@ export function PilotCampaignsPanel({ onChanged }: { onChanged?: () => void }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, status }),
       });
-      if (res.ok) await load();
+      const json = await res.json();
+      if (!res.ok) {
+        setNotice({ type: 'err', text: json.error || 'Failed to update campaign status' });
+        return;
+      }
+      await load();
     } finally {
       setBusy(false);
     }

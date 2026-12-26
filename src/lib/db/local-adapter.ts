@@ -329,6 +329,16 @@ export function computeDashboardMetrics(
   const catSet = (category: string) =>
     new Set(classifications.filter((c) => c.category === category).map((c) => c.contact_id));
 
+  const productProspectSet = (category: string, scoreProductNames: string[]) => {
+    const ids = catSet(category);
+    for (const s of scores) {
+      if (s.recommended_product && scoreProductNames.includes(s.recommended_product)) {
+        ids.add(s.contact_id);
+      }
+    }
+    return ids;
+  };
+
   const pipelineByStatus = {} as Record<WorkflowStatus, number>;
   for (const st of WORKFLOW_STATUSES) {
     pipelineByStatus[st] = 0;
@@ -340,6 +350,11 @@ export function computeDashboardMetrics(
   const outboundContactIds = new Set(
     state.conversation_messages
       .filter((m) => m.user_id === userId && contactIds.has(m.contact_id) && m.direction === 'outbound')
+      .map((m) => m.contact_id),
+  );
+  const inboundContactIds = new Set(
+    state.conversation_messages
+      .filter((m) => m.user_id === userId && contactIds.has(m.contact_id) && m.direction === 'inbound')
       .map((m) => m.contact_id),
   );
   const confirmedDraftContactIds = new Set(
@@ -356,9 +371,7 @@ export function computeDashboardMetrics(
   const repliesReceived = contacts.filter(
     (c) =>
       ['REPLIED', 'QUALIFIED', 'CONVERTED'].includes(c.workflow_status) ||
-      conversations.some(
-        (conv) => conv.contact_id === c.id && conv.last_message_at !== null,
-      ),
+      inboundContactIds.has(c.id),
   ).length;
 
   const interestedProspects = new Set([
@@ -369,12 +382,12 @@ export function computeDashboardMetrics(
   ]).size;
 
   const investorIds = new Set([
-    ...catSet('Investor'),
+    ...productProspectSet('Investor', ['Investment', 'Investment & Strategic Partnerships']),
     ...contacts.filter((c) => c.is_investor).map((c) => c.id),
   ]);
 
   const investmentConversations = new Set([
-    ...conversations.filter((conv) => conv.intent_type === 'investment').map((conv) => conv.contact_id),
+    ...conversations.filter((conv) => conv.intent_type === 'investment' && inboundContactIds.has(conv.contact_id)).map((conv) => conv.contact_id),
     ...state.investor_profiles
       .filter(
         (ip) =>
@@ -389,14 +402,14 @@ export function computeDashboardMetrics(
     total_imported_contacts: contacts.length,
     contacts_analyzed: new Set(scores.map((s) => s.contact_id)).size,
     high_priority_opportunities: scores.filter((s) => s.outreach_priority === 'High').length,
-    doctor_diary_prospects: catSet('Doctor Diary Sales').size,
-    taxobrain_prospects: catSet('TaxoBrain Sales').size,
-    eudr_prospects: catSet('EUDR Sales').size,
+    doctor_diary_prospects: productProspectSet('Doctor Diary Sales', ['Doctor Diary']).size,
+    taxobrain_prospects: productProspectSet('TaxoBrain Sales', ['TaxoBrain']).size,
+    eudr_prospects: productProspectSet('EUDR Sales', ['EUDR Compliance']).size,
     investor_prospects: investorIds.size,
     partnership_prospects: catSet('Strategic Partnership').size,
     distribution_prospects: catSet('Distribution / Channel Partner').size,
     ecosystem_prospects: catSet('Incubator / Government Ecosystem').size,
-    messages_prepared: activeDrafts.length,
+    messages_prepared: activeDrafts.filter((d) => d.approval_status === 'DRAFT' || d.approval_status === 'EDITED').length,
     messages_approved: activeDrafts.filter((d) =>
       ['APPROVED', 'MANUALLY_SENT'].includes(d.approval_status),
     ).length,

@@ -124,6 +124,8 @@ export interface ContactRecord {
   normalized_linkedin_url: string | null;
   email: string | null;
   normalized_email: string | null;
+  whatsapp_phone?: string | null;
+  last_wa_clicked_at?: string | null;
   current_designation: string | null;
   company_name: string | null;
   industry: string | null;
@@ -466,6 +468,8 @@ export interface DailyPriorityOpportunity {
   workflow_status: WorkflowStatus;
   confidence_level: ConfidenceLevel;
   is_fallback: boolean;
+  analysis_source?: 'ai_inferred' | 'rules_baseline' | 'user_verified' | null;
+  raw_composite_score?: number;
   factors: {
     business_relevance: number;
     decision_authority: number;

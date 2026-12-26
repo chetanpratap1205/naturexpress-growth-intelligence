@@ -138,7 +138,8 @@ describe('All 4 Business Verticals Classification, Messaging, Conversation & Met
     expect(dash.metrics.taxobrain_prospects).toBe(1);
     expect(dash.metrics.eudr_prospects).toBe(1);
     expect(dash.metrics.investor_prospects).toBe(1);
-    expect(dash.metrics.messages_prepared).toBe(2);
+    // Fallback drafts fail the quality gate (approval_status: REJECTED), so 0 drafts are awaiting review.
+    expect(dash.metrics.messages_prepared).toBe(0);
     expect(dash.metrics.messages_manually_sent).toBe(0); // Not yet confirmed sent
     expect(dash.metrics.paying_customers).toBe(0);
     expect(dash.metrics.investment_conversations).toBe(1);

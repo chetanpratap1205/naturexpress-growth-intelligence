@@ -199,6 +199,8 @@ export function computeDailyTopOpportunities(params: {
       workflow_status: c.workflow_status,
       confidence_level: confidence,
       is_fallback: Boolean(s.is_fallback || s.analysis_source === 'rules_baseline'),
+      analysis_source: s.analysis_source ?? null,
+      raw_composite_score: s.composite_score,
       factors: {
         business_relevance: businessRelevance,
         decision_authority: decisionAuthority,

@@ -41,6 +41,7 @@ function ContactsContent() {
     designations: string[];
   }>({ industries: [], locations: [], designations: [] });
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const [search, setSearch] = useState(sp.get('search') || '');
@@ -58,6 +59,21 @@ function ContactsContent() {
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState(1);
 
+  // Sync URL query params when navigating between sidebar vertical links or dashboard KPI cards
+  const spSearch = sp.get('search') || '';
+  const spProduct = sp.get('product') || '';
+  const spCategory = sp.get('category') || '';
+  const spPriority = sp.get('priority') || '';
+  const spStatus = sp.get('status') || '';
+  useEffect(() => {
+    setSearch(spSearch);
+    setProduct(spProduct);
+    setCategory(spCategory);
+    setPriority(spPriority);
+    setStatus(spStatus);
+    setPage(1);
+  }, [spSearch, spProduct, spCategory, spPriority, spStatus]);
+
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -65,6 +81,7 @@ function ContactsContent() {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const qs = new URLSearchParams();
       if (search) qs.set('search', search);
@@ -89,10 +106,13 @@ function ContactsContent() {
         return;
       }
       const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to load contacts');
       setItems(data.items || []);
       setTotal(data.total || 0);
       setTotalPages(data.totalPages || 1);
       setFacets(data.facets || { industries: [], locations: [], designations: [] });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load contacts');
     } finally {
       setLoading(false);
     }
@@ -203,6 +223,12 @@ function ContactsContent() {
       />
 
       {/* Filters */}
+      {error && (
+        <div className="mb-4 p-3 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center gap-2">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          {error}
+        </div>
+      )}
       <div className="bg-white border border-slate-200 rounded-md p-4 mb-4 space-y-3">
         <div className="flex flex-col md:flex-row gap-2.5">
           <div className="relative flex-1">

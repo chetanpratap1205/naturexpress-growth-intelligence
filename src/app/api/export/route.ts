@@ -15,7 +15,7 @@ export async function GET(req: NextRequest) {
       const supabase = await createSupabaseServerClient();
       await sbLogActivity(supabase, session.userId, { activity_type: 'data_export', description: `Exported workspace data (${format.toUpperCase()}).` });
       const [contactsRes, scoresRes, clsRes, draftsRes, convRes, msgsRes, fuRes, invRes, actRes, logsRes] = await Promise.all([
-        fetchAllRows<Record<string, unknown> & { id: string }>(() => supabase.from('contacts').select('*').eq('user_id', session.userId).order('id', { ascending: true })),
+        fetchAllRows<Record<string, unknown> & { id: string }>(() => supabase.from('contacts').select('*').eq('user_id', session.userId).is('archived_at', null).order('id', { ascending: true })),
         fetchAllRows<Record<string, unknown> & { contact_id: string; is_latest: boolean; outreach_priority?: string; composite_score?: number; recommended_product?: string }>(() => supabase.from('opportunity_scores').select('*').eq('user_id', session.userId).order('id', { ascending: true })),
         fetchAllRows<Record<string, unknown>>(() => supabase.from('contact_classifications').select('*').eq('user_id', session.userId).order('id', { ascending: true })),
         fetchAllRows<Record<string, unknown>>(() => supabase.from('outreach_drafts').select('*').eq('user_id', session.userId).order('id', { ascending: true })),

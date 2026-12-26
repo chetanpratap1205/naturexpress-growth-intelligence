@@ -114,7 +114,11 @@ export async function PATCH(
         }
         if (body.approval_status === 'MANUALLY_SENT') {
           draftPatch.manually_sent_at = ts;
-          await supabase.from('contacts').update({ workflow_status: 'MANUALLY_SENT', last_interaction_date: ts.slice(0, 10) }).eq('user_id', session.userId).eq('id', id);
+          const contactUpdate: Record<string, unknown> = { last_interaction_date: ts.slice(0, 10) };
+          if (['NEW', 'ANALYZED', 'MESSAGE_READY', 'APPROVED'].includes(contact.workflow_status)) {
+            contactUpdate.workflow_status = 'MANUALLY_SENT';
+          }
+          await supabase.from('contacts').update(contactUpdate).eq('user_id', session.userId).eq('id', id);
           let { data: conv } = await supabase.from('conversations').select('id').eq('user_id', session.userId).eq('contact_id', id).maybeSingle();
           if (!conv) {
             const { data: nc } = await supabase.from('conversations').insert({
