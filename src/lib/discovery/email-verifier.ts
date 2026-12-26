@@ -51,6 +51,9 @@ const BLOCKED_NOISE_DOMAINS = new Set([
 const ROLE_PREFIXES = new Set([
   'info',
   'contact',
+  'reception',
+  'frontdesk',
+  'desk',
   'support',
   'help',
   'admin',
@@ -58,7 +61,9 @@ const ROLE_PREFIXES = new Set([
   'office',
   'hello',
   'enquiry',
+  'enquiries',
   'inquiry',
+  'inquiries',
   'noreply',
   'no-reply',
   'careers',
@@ -70,6 +75,15 @@ const ROLE_PREFIXES = new Set([
   'media',
   'press',
   'webmaster',
+  'mail',
+  'general',
+  'care',
+  'customercare',
+  'booking',
+  'bookings',
+  'appointment',
+  'appointments',
+  'feedback',
 ]);
 
 const HARD_SKIP_PREFIXES = new Set(['noreply', 'no-reply', 'mailer-daemon', 'postmaster', 'abuse']);

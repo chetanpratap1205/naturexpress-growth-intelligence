@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { classifyReplyIntentDeterministic, stripQuotedEmailReply } from '@/lib/ai/reply-agent';
+import { evaluatePreSendGuards, hasSenderSelfGreeting } from '@/lib/automation/sequences';
 import {
   buildWhatsAppPresets,
   extractWhatsAppPhoneFromText,
@@ -149,5 +151,98 @@ describe('Phase 2: Daily City Rotation Scheduler', () => {
     queue[1].last_run_at = '2026-12-23T00:00:00Z';
     const second = pickNextCityForVertical(queue, 'TaxoBrain');
     expect(second?.city).toBe('Pune');
+  });
+});
+
+describe('Inbound Reply Agent: Quoted Footer Protection', () => {
+  it('ignores "stop emailing" and "unsubscribe" inside quoted Gmail/Outlook threads', () => {
+    const gmailReply = [
+      'Dear Sir, Please inform how this will be working. What is the cost of operation?',
+      'With regards, John P John',
+      '',
+      'On Wed, Dec 24, 2026 at 2:20 PM Chetan Pratap <eudr@mail.naturexpress.in> wrote:',
+      '> Reply "stop emailing" or click Unsubscribe to opt out.',
+    ].join('\n');
+
+    expect(stripQuotedEmailReply(gmailReply)).toContain('cost of operation');
+    expect(stripQuotedEmailReply(gmailReply).toLowerCase()).not.toContain('unsubscribe');
+    expect(classifyReplyIntentDeterministic(gmailReply).intent).toBe('pricing_question');
+
+    const outlookReply = [
+      'Interested, can we schedule a demo tomorrow?',
+      '',
+      '-----Original Message-----',
+      'From: Chetan Pratap',
+      'Sent: Wednesday, December 24, 2026 2:20 PM',
+      'To unsubscribe or stop emailing, reply STOP.',
+    ].join('\n');
+
+    expect(classifyReplyIntentDeterministic(outlookReply).intent).toBe('interested_demo');
+  });
+
+  it('still suppresses genuine unsubscribe requests in the fresh reply body', () => {
+    const genuine = 'Please unsubscribe me and remove me from your list.\n\nOn Wed, Dec 24 wrote:\n> Hello';
+    expect(classifyReplyIntentDeterministic(genuine).intent).toBe('unsubscribe_or_stop');
+  });
+});
+
+describe('Pre-send guards: role inboxes & sender self-greeting protection', () => {
+  it('blocks info@, contact@, and reception@ from automated cold sends when enabled', async () => {
+    for (const addr of ['info@clinic.in', 'contact@firm.in', 'reception@hospital.in']) {
+      const verified = await verifyEmailMx(addr, { resolver: mockMxOk });
+      expect(verified.is_role_based).toBe(true);
+
+      const guard = evaluatePreSendGuards({
+        isAutomationPaused: false,
+        email: addr,
+        isSuppressed: false,
+        emailMxStatus: 'valid',
+        dailySentCount: 0,
+        dailyLimit: 30,
+        hasReplied: false,
+        alreadySentSameKey: false,
+        blockRoleBasedEmails: true,
+      });
+      expect(guard.allowed).toBe(false);
+      expect(guard.reasons.some((r) => r.includes('Generic role inbox'))).toBe(true);
+    }
+
+    const namedGuard = evaluatePreSendGuards({
+      isAutomationPaused: false,
+      email: 'john@agroproductsagencies.com',
+      isSuppressed: false,
+      emailMxStatus: 'valid',
+      dailySentCount: 0,
+      dailyLimit: 30,
+      hasReplied: false,
+      alreadySentSameKey: false,
+      blockRoleBasedEmails: true,
+      body: 'Hi John,\n\nQuick follow-up on EUDR readiness?',
+      recipientName: 'John P John',
+      senderFirstName: 'Chetan',
+    });
+    expect(namedGuard.allowed).toBe(true);
+  });
+
+  it('blocks accidental "Hi Chetan," sender self-greetings unless recipient is actually Chetan', () => {
+    expect(hasSenderSelfGreeting('Hi Chetan,\n\nDec 30 is just 6 days away.', 'John P John', 'Chetan')).toBe(true);
+    expect(hasSenderSelfGreeting('Hi Chetan,\n\nQuick check.', 'Chetan Sharma', 'Chetan')).toBe(false);
+
+    const guard = evaluatePreSendGuards({
+      isAutomationPaused: false,
+      email: 'john@agroproductsagencies.com',
+      isSuppressed: false,
+      emailMxStatus: 'valid',
+      dailySentCount: 0,
+      dailyLimit: 30,
+      hasReplied: false,
+      alreadySentSameKey: false,
+      blockRoleBasedEmails: true,
+      body: 'Hi Chetan,\n\nDec 30 is just 6 days away.',
+      recipientName: 'John P John',
+      senderFirstName: 'Chetan',
+    });
+    expect(guard.allowed).toBe(false);
+    expect(guard.reasons.some((r) => r.includes('Sender self-greeting'))).toBe(true);
   });
 });

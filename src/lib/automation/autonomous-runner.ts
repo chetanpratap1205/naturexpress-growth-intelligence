@@ -283,7 +283,7 @@ export async function runDueOutboundEmailSequencesForUser(
 
     const { data: contact } = await supabase
       .from('contacts')
-      .select('id, email, normalized_email, email_mx_status, unsubscribed_at')
+      .select('id, full_name, email, normalized_email, email_mx_status, unsubscribed_at')
       .eq('id', contactId)
       .eq('user_id', userId)
       .maybeSingle();
@@ -329,16 +329,22 @@ export async function runDueOutboundEmailSequencesForUser(
       dailyLimit: effectiveLimit,
       hasReplied: Boolean(repliedRow),
       alreadySentSameKey: false,
+      blockRoleBasedEmails: true,
+      body: (seq.body as string) || '',
+      recipientName: (contact?.full_name as string) || '',
+      senderFirstName: 'Chetan',
     });
 
     if (!guard.allowed) {
       skipped += 1;
+      const isTerminalBlock = guard.reasons.some(
+        (r) => r.includes('suppression') || r.includes('replied') || r.includes('Generic role inbox'),
+      );
+      const isDraftBug = guard.reasons.some((r) => r.includes('Sender self-greeting'));
       await supabase
         .from('outreach_sequences')
         .update({
-          status: guard.reasons.some((r) => r.includes('suppression') || r.includes('replied'))
-            ? 'suppressed'
-            : 'queued',
+          status: isDraftBug ? 'failed' : isTerminalBlock ? 'suppressed' : 'queued',
           error_message: guard.reasons.join(' | ').slice(0, 300),
           updated_at: nowIso(),
         })

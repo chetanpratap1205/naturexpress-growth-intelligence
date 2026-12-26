@@ -49,6 +49,8 @@ const STRICT_GUARDRAIL_BLOCKS = [
 const TITLE_ONLY_GREETING_RE =
   /^\s*(hi|hello|hey|dear)\s+(ca|dr|adv|cs|cma|prof|mr|ms|mrs|sir|madam)\.?\s*(?:[,!]|$)/i;
 
+const SENDER_SELF_GREETING_RE = /^\s*(hi|hello|hey|dear)\s+chetan\b/i;
+
 export function evaluateMessageQuality(params: {
   message: string;
   contact: ContactRecord;
@@ -158,6 +160,15 @@ export function evaluateMessageQuality(params: {
     issues.push('Greeting uses a bare title (e.g. "Hi CA,") instead of the person’s actual first name.');
   }
 
+  // 8b. Sender self-greeting guard (e.g. "Hi Chetan," sent to a prospect not named Chetan)
+  const recipientIsChetan = /\bchetan\b/i.test(
+    `${params.contact.first_name || ''} ${params.contact.full_name || ''}`,
+  );
+  const hasSenderSelfGreeting = !recipientIsChetan && SENDER_SELF_GREETING_RE.test(text);
+  if (hasSenderSelfGreeting) {
+    issues.push('Greeting addresses the sender ("Hi Chetan,") instead of the prospect.');
+  }
+
   // 9. Cold Message #1 anti-brochure warning (never dump tech jargon on first touch)
   const isFirstTouchSales =
     params.motion === 'sales' && params.previousOutbound.length === 0;
@@ -199,6 +210,7 @@ export function evaluateMessageQuality(params: {
   const passed =
     !params.isFallback &&
     !hasTitleOnlyGreeting &&
+    !hasSenderSelfGreeting &&
     noFlattery &&
     noUnsupported &&
     hasClearObjective &&
