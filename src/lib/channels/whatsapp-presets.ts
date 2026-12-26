@@ -58,12 +58,13 @@ export function extractWhatsAppPhoneFromText(text?: string | null): string | nul
   return null;
 }
 
-function resolveBrainEntry(product?: ProductOpportunityName | string | null): ProductBrainEntry {
+function resolveBrainEntry(product?: ProductOpportunityName | string | null): ProductBrainEntry | null {
   const key = (product || '').toLowerCase();
   if (key.includes('doctor') || key.includes('clinic')) return PRODUCT_BRAIN['doctor-diary'];
-  if (key.includes('taxo') || key.includes('ca')) return PRODUCT_BRAIN['taxobrain'];
-  if (key.includes('eudr') || key.includes('export')) return PRODUCT_BRAIN['eudr-compliance'];
-  return PRODUCT_BRAIN['taxobrain'];
+  if (key.includes('taxo') || key.includes('chartered') || /\bca\b/.test(key) || key.includes('audit') || key.includes('gst')) return PRODUCT_BRAIN['taxobrain'];
+  if (key.includes('eudr') || key.includes('export') || key.includes('coffee') || key.includes('cocoa') || key.includes('timber')) return PRODUCT_BRAIN['eudr-compliance'];
+  if (key.includes('invest') || key.includes('angel') || key.includes('vc')) return PRODUCT_BRAIN['investor'];
+  return null;
 }
 
 export function buildWaMeUrl(phone: string | null, message: string): string | null {
@@ -94,7 +95,7 @@ export function buildWhatsAppPresets(params: {
   let followup = '';
   let pricingSummary = '';
 
-  if (brain.id === 'doctor-diary') {
+  if (brain && brain.id === 'doctor-diary') {
     opening =
       `Hi ${firstName}, Chetan from NatureXpress here.\n\n` +
       `We help clinics like ${company} launch their own branded patient booking app (0% commission), live waiting-room TV queue, QR print kit & automated follow-ups.\n\n` +
@@ -108,7 +109,7 @@ export function buildWhatsAppPresets(params: {
       `• Live TV queue + QR kit + prescriptions & Razorpay billing\n` +
       `• ${brain.recommended_pricing}` +
       bookingLine;
-  } else if (brain.id === 'eudr-compliance') {
+  } else if (brain && brain.id === 'eudr-compliance') {
     opening =
       `Hi ${firstName}, Chetan from NatureXpress here.\n\n` +
       `With EUDR compliance deadlines active for EU-bound supply chains, we help exporters like ${company} generate Sentinel-2/SAR farm deforestation checks and shareable EU Buyer Compliance Passports (XML/GeoJSON + 5-yr audit vault).\n\n` +
@@ -121,7 +122,7 @@ export function buildWhatsAppPresets(params: {
       `• Shareable EU Buyer Passport, PDF dossier & DDS XML/GeoJSON\n` +
       `• ${brain.recommended_pricing}` +
       bookingLine;
-  } else {
+  } else if (brain && brain.id === 'taxobrain') {
     opening =
       `Hi ${firstName}, Chetan from NatureXpress here.\n\n` +
       `We build a firm-branded CA Practice OS & client app (TaxoBrain) for firms like ${company} — GST/2B reconciliations, Tax Audit 3CD, Bank Audit, Tally connector, and a Pay-to-Release vault so deliverables stay locked until fees clear.\n\n` +
@@ -135,11 +136,20 @@ export function buildWhatsAppPresets(params: {
       `• GST 2B recon, 3CD, Bank Audit, Tally connector & Pay-to-Release\n` +
       `• ${brain.recommended_pricing}` +
       bookingLine;
+  } else {
+    opening =
+      `Hi ${firstName}, Chetan from NatureXpress here.\n\n` +
+      `We build dedicated vertical software across CA practices (TaxoBrain), clinics (Doctor Diary), and EU commodity compliance (EUDR). Open to a brief note on whether any of these overlap with ${company}?`;
+    followup =
+      `Hi ${firstName}, light follow-up for ${company} — let me know if any of our verticals are relevant right now, otherwise no worries.`;
+    pricingSummary =
+      `Hi ${firstName}, happy to share the exact scope and pricing once I confirm which workflow fits ${company} best.` +
+      bookingLine;
   }
 
-  const demoLink =
-    `Hi ${firstName}, here's the quick demo link for ${brain.name}: https://${brain.domain}` +
-    bookingLine;
+  const demoLink = brain
+    ? `Hi ${firstName}, here's the quick demo link for ${brain.name}: https://${brain.domain}${bookingLine}`
+    : `Hi ${firstName}, here's our overview: https://naturexpress.in${bookingLine}`;
 
   const phone = params.phone || null;
   const options: Array<{ kind: WhatsAppPresetKind; label: string; message: string }> = [

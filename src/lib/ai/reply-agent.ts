@@ -39,7 +39,8 @@ export function getReplyAutoMode(): ReplyAutoMode {
 export function resolveBrainForProduct(product?: string | null): ProductBrainEntry {
   const key = (product || '').toLowerCase();
   if (key.includes('doctor') || key.includes('clinic')) return PRODUCT_BRAIN['doctor-diary'];
-  if (key.includes('eudr') || key.includes('export')) return PRODUCT_BRAIN['eudr-compliance'];
+  if (key.includes('eudr') || key.includes('export') || key.includes('coffee') || key.includes('cocoa') || key.includes('timber')) return PRODUCT_BRAIN['eudr-compliance'];
+  if (key.includes('invest') || key.includes('angel') || key.includes('seed') || key.includes('vc')) return PRODUCT_BRAIN['investor'];
   return PRODUCT_BRAIN['taxobrain'];
 }
 

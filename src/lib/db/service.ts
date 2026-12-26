@@ -848,7 +848,11 @@ export async function classifyContactById(userId: string, contactId: string) {
   if (!contact) return null;
 
   const prefs = getOrCreateLocalPreferences(state, userId);
-  const aiResult = await runContactClassification(contact, prefs);
+  const latestResearch =
+    state.contact_research
+      .filter((r) => r.user_id === userId && r.contact_id === contactId)
+      .sort((a, b) => b.researched_at.localeCompare(a.researched_at))[0] || null;
+  const aiResult = await runContactClassification(contact, prefs, { latestResearch });
   const out = aiResult.data;
   const ts = nowIso();
   const sourceType: 'ai_inferred' | 'rules_baseline' =
@@ -1058,6 +1062,11 @@ export async function generateDraftForContact(
     }),
   });
 
+  const latestResearch =
+    state.contact_research
+      .filter((r) => r.user_id === userId && r.contact_id === contactId)
+      .sort((a, b) => b.researched_at.localeCompare(a.researched_at))[0] || null;
+
   const aiResult = await runMessageGeneration({
     contact,
     score,
@@ -1066,6 +1075,7 @@ export async function generateDraftForContact(
     customContext: options.customContext,
     preferredStrategy: options.strategy,
     previousOutbound,
+    latestResearch,
     learningMemoryBlock,
   });
 

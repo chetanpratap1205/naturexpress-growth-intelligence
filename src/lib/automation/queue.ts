@@ -389,8 +389,14 @@ async function executeSingleLocalJob(
       contact.missing_fields = identifyMissingContactFields(contact);
       writeLocalStore(workerState);
 
+      const latestResearch =
+        workerState.contact_research
+          .filter((r) => r.user_id === userId && r.contact_id === contact.id)
+          .sort((a, b) => b.researched_at.localeCompare(a.researched_at))[0] || null;
+
       const { data: cls, meta } = await runContactClassification(contact, prefs, {
         strictNoFallback: strictAi,
+        latestResearch,
       });
 
       const s = readLocalStore();
@@ -562,12 +568,17 @@ async function executeSingleLocalJob(
       const previousOutbound = workerState.conversation_messages.filter(
         (m) => m.user_id === userId && m.contact_id === contact.id && m.direction === 'outbound',
       );
+      const latestResearch =
+        workerState.contact_research
+          .filter((r) => r.user_id === userId && r.contact_id === contact.id)
+          .sort((a, b) => b.researched_at.localeCompare(a.researched_at))[0] || null;
       const { data: msgOut, meta } = await runMessageGeneration({
         contact,
         score,
         prefs,
         language: prefs.default_language,
         previousOutbound,
+        latestResearch,
         strictNoFallback: strictAi,
       });
 
@@ -586,6 +597,7 @@ async function executeSingleLocalJob(
         motion,
         previousOutbound,
         conversationalObjective: msgOut.conversational_objective,
+        isFallback: meta.is_fallback_warning,
       });
 
       for (const prev of s.outreach_drafts) {
@@ -610,8 +622,12 @@ async function executeSingleLocalJob(
         supporting_evidence: msgOut.supporting_evidence || [],
         potential_objection: msgOut.potential_objection || null,
         suggested_next_step: msgOut.suggested_next_step || null,
+        angle_id: msgOut.conversion_strategy?.angle_id || null,
+        persuasion_dimension: msgOut.conversion_strategy?.persuasion_dimension || null,
+        conversion_strategy: msgOut.conversion_strategy || null,
+        channel_drafts: msgOut.channel_drafts || null,
         is_fallback: meta.is_fallback_warning,
-        approval_status: 'DRAFT',
+        approval_status: qg.passed ? 'DRAFT' : 'REJECTED',
         approved_at: null,
         manually_sent_at: null,
         quality_gate: qg,
@@ -625,7 +641,7 @@ async function executeSingleLocalJob(
         updated_at: nowIso(),
       };
       s.outreach_drafts.unshift(draftRec);
-      if (['NEW', 'ANALYZED'].includes(ct.workflow_status)) {
+      if (qg.should_send && ['NEW', 'ANALYZED'].includes(ct.workflow_status)) {
         ct.workflow_status = 'MESSAGE_READY';
       }
       ct.processing_status = 'READY_FOR_REVIEW';
@@ -1040,7 +1056,9 @@ export async function sbProcessQueueBatch(
       const contact = contactRow as ContactRecord;
 
       if (job.job_type === 'analyze_contact' || job.job_type === 'refresh_score') {
-        const { data: cls, meta } = await runContactClassification(contact, prefs, { strictNoFallback: strictAi });
+        const resQuery = await supabase.from('contact_research').select('*').eq('user_id', userId).eq('contact_id', contact.id).order('researched_at', { ascending: false }).limit(1).maybeSingle();
+        const latestResearch = resQuery.error ? null : (resQuery.data || null);
+        const { data: cls, meta } = await runContactClassification(contact, prefs, { strictNoFallback: strictAi, latestResearch });
         const verifiedFacts = extractVerifiedFacts(contact);
         const missing = identifyMissingContactFields(contact);
 
@@ -1162,35 +1180,75 @@ export async function sbProcessQueueBatch(
       }
 
       if (job.job_type === 'generate_draft') {
-        const [{ data: scoreRow }, { data: prevMsgs }] = await Promise.all([
+        const [{ data: scoreRow }, { data: prevMsgs }, resQuery] = await Promise.all([
           supabase.from('opportunity_scores').select('*').eq('user_id', userId).eq('contact_id', contact.id).eq('is_latest', true).maybeSingle(),
           supabase.from('conversation_messages').select('*').eq('user_id', userId).eq('contact_id', contact.id).eq('direction', 'outbound'),
+          supabase.from('contact_research').select('*').eq('user_id', userId).eq('contact_id', contact.id).order('researched_at', { ascending: false }).limit(1).maybeSingle(),
         ]);
         const score = (scoreRow || null) as OpportunityScoreRecord | null;
+        const latestResearch = resQuery.error ? null : (resQuery.data || null);
         const { data: msgOut, meta } = await runMessageGeneration({
-          contact, score, prefs, language: prefs.default_language, previousOutbound: (prevMsgs || []) as [], strictNoFallback: strictAi,
+          contact,
+          score,
+          prefs,
+          language: prefs.default_language,
+          previousOutbound: (prevMsgs || []) as [],
+          latestResearch,
+          strictNoFallback: strictAi,
         });
         const motion = score?.recommended_motion && score.recommended_motion !== 'skip' ? score.recommended_motion : 'nurture';
-        const qg = evaluateMessageQuality({ message: msgOut.recommended_message, contact, score, motion, previousOutbound: (prevMsgs || []) as [], conversationalObjective: msgOut.conversational_objective });
+        const qg = evaluateMessageQuality({
+          message: msgOut.recommended_message,
+          contact,
+          score,
+          motion,
+          previousOutbound: (prevMsgs || []) as [],
+          conversationalObjective: msgOut.conversational_objective,
+          isFallback: meta.is_fallback_warning,
+        });
         const matchedProd = PRODUCT_CATALOG.find((p) => p.name === score?.recommended_product);
         await supabase.from('outreach_drafts').update({ is_active: false }).eq('user_id', userId).eq('contact_id', contact.id).eq('is_active', true);
-        await supabase.from('outreach_drafts').insert({
-          user_id: userId, contact_id: contact.id, product_id: matchedProd?.id || null, motion, language: prefs.default_language,
-          selected_strategy: msgOut.selected_strategy, strategy_selection_reason: msgOut.strategy_selection_reason,
-          strategies: msgOut.strategies, recommended_message: msgOut.recommended_message,
-          alternative_message: msgOut.alternative_message, conversational_objective: msgOut.conversational_objective,
-          supporting_evidence: msgOut.supporting_evidence || [], potential_objection: msgOut.potential_objection || null,
-          suggested_next_step: msgOut.suggested_next_step || null, is_fallback: meta.is_fallback_warning,
-          approval_status: 'DRAFT', quality_gate: qg, ai_provider: meta.provider, ai_model: meta.model, prompt_version: meta.prompt_version,
+        const baseSbInsert = {
+          user_id: userId,
+          contact_id: contact.id,
+          product_id: matchedProd?.id || null,
+          motion,
+          language: prefs.default_language,
+          selected_strategy: msgOut.selected_strategy,
+          strategy_selection_reason: msgOut.strategy_selection_reason,
+          strategies: msgOut.strategies,
+          recommended_message: msgOut.recommended_message,
+          alternative_message: msgOut.alternative_message,
+          conversational_objective: msgOut.conversational_objective,
+          supporting_evidence: msgOut.supporting_evidence || [],
+          potential_objection: msgOut.potential_objection || null,
+          suggested_next_step: msgOut.suggested_next_step || null,
+          is_fallback: meta.is_fallback_warning,
+          approval_status: qg.passed ? 'DRAFT' : 'REJECTED',
+          quality_gate: qg,
+          ai_provider: meta.provider,
+          ai_model: meta.model,
+          prompt_version: meta.prompt_version,
           ...(job.campaign_id ? { campaign_id: job.campaign_id } : {}),
           ...(typeof job.payload?.campaign_label === 'string' ? { campaign_label: job.payload.campaign_label } : {}),
           is_active: true,
-        });
+        };
+        const extSbInsert = {
+          ...baseSbInsert,
+          angle_id: msgOut.conversion_strategy?.angle_id || null,
+          persuasion_dimension: msgOut.conversion_strategy?.persuasion_dimension || null,
+          conversion_strategy: msgOut.conversion_strategy || null,
+          channel_drafts: msgOut.channel_drafts || null,
+        };
+        const { error: insErr } = await supabase.from('outreach_drafts').insert(extSbInsert);
+        if (insErr && (insErr.code === 'PGRST204' || /angle_id|conversion_strategy|channel_drafts|column.*does not exist/i.test(insErr.message))) {
+          await supabase.from('outreach_drafts').insert(baseSbInsert);
+        }
         const contactUpdate: Record<string, unknown> = {
           processing_status: 'READY_FOR_REVIEW',
           ready_for_review_at: nowIso(),
         };
-        if (['NEW', 'ANALYZED'].includes(contact.workflow_status)) {
+        if (qg.should_send && ['NEW', 'ANALYZED'].includes(contact.workflow_status)) {
           contactUpdate.workflow_status = 'MESSAGE_READY';
         }
         await supabase.from('contacts').update(contactUpdate).eq('user_id', userId).eq('id', contact.id);

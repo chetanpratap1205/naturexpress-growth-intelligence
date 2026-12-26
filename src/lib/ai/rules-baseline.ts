@@ -40,7 +40,7 @@ function hasAny(haystack: string, keywords: string[]): string[] {
   });
 }
 
-function hasCAKeyword(hay: string, designation: string): string[] {
+function hasCAKeyword(hay: string, designation: string, fullName = ''): string[] {
   const strong = hasAny(hay, [
     'chartered accountant',
     'chartered accountants',
@@ -63,12 +63,25 @@ function hasCAKeyword(hay: string, designation: string): string[] {
     'assurance',
     'direct tax',
     'indirect tax',
+    'designated partner',
   ]);
   // Guard against US state "CA" (e.g. "San Francisco, CA" / "Los Angeles, CA")
-  const explicitCaPrefix = /(^|\s|,)ca\s+[a-z]/i.test(designation) || /\bca\b/i.test(designation.replace(/,\s*ca\b/gi, ''));
-  const standaloneCa =
-    explicitCaPrefix && !/california|san francisco|los angeles|san diego|bay area/i.test(hay);
+  const isUsCalifornia = /california|san francisco|los angeles|san diego|bay area/i.test(hay);
+  const nameHasCaPrefix = /^(?:ca\.?|c\.a\.?)\s+[a-z]/i.test(fullName.trim());
+  const explicitCaPrefix =
+    nameHasCaPrefix ||
+    /(^|\s|,|\|)ca\s+[a-z]/i.test(designation) ||
+    /\bca\b/i.test(designation.replace(/,\s*ca\b/gi, ''));
+  const standaloneCa = explicitCaPrefix && !isUsCalifornia;
   if (standaloneCa) strong.push('ca');
+  // Treat "& Co" / "& Associates" firms as CA signal when paired with CA prefix or tax/audit words
+  if (
+    standaloneCa &&
+    /(&\s*co\.?|and\s+co\.?|&\s*associates|and\s+associates|advisory\s+llp)/i.test(hay) &&
+    !strong.includes('ca firm')
+  ) {
+    strong.push('ca firm');
+  }
   const taxAudit = hasAny(hay, ['tax', 'audit', 'accounting']);
   for (const t of taxAudit) {
     if (!strong.includes(t)) strong.push(t);
@@ -283,10 +296,12 @@ export function classifyWithRulesBaseline(contact: ContactRecord): Classificatio
     };
   }
 
-  // Healthcare signals — distinguish clinic owners vs hospital-employed doctors vs students
-  const doctorHits = hasAny(hay, [
-    'doctor',
-    'dr',
+  // Healthcare signals — distinguish real clinic owners vs non-medical "Dr."/"AC Doctor" false positives
+  const isNonMedicalFalsePositive =
+    /\b(ac\s+doctor|car\s+doctor|phone\s+doctor|laptop\s+doctor|bike\s+doctor|soad\s+media|digixpro|startuplanes|winner\s+in\s+life|digital\s+solution|power\s+menz)\b/i.test(
+      hay,
+    );
+  const strongClinicalHits = hasAny(hay, [
     'clinic',
     'polyclinic',
     'hospital',
@@ -304,11 +319,22 @@ export function classifyWithRulesBaseline(contact: ContactRecord): Classificatio
     'healthtech',
     'health tech',
     'mbbs',
+    'bds',
+    'mds',
     'pathology',
     'diagnostics',
   ]);
+  const drTitleHits = !isNonMedicalFalsePositive
+    ? hasAny(hay, ['doctor', 'dr'])
+    : [];
+  const doctorHits =
+    strongClinicalHits.length > 0
+      ? [...strongClinicalHits, ...drTitleHits]
+      : isNonMedicalFalsePositive
+        ? []
+        : drTitleHits;
   const isClinicOwner =
-    doctorHits.length > 0 &&
+    strongClinicalHits.length > 0 &&
     !isStudentOrIntern &&
     hasAny(hay, ['clinic owner', 'own clinic', 'founder', 'co-founder', 'proprietor', 'private practice', 'dental clinic', 'polyclinic', 'medical director', 'owner']).length > 0;
   const isHospitalEmployedOnly =
@@ -321,15 +347,15 @@ export function classifyWithRulesBaseline(contact: ContactRecord): Classificatio
     !isHospitalEmployedOnly &&
     hasAny(hay, ['administrator', 'healthcare consultant', 'hospital operations', 'superintendent', 'health advisor']).length > 0;
 
-  // CA / TaxoBrain signals (California-safe!)
-  const caHits = hasCAKeyword(hay, designation);
+  // CA / TaxoBrain signals (California-safe + catches "CA " prefix in full_name!)
+  const caHits = hasCAKeyword(hay, designation, contact.full_name || '');
   const isResellerOrChannel =
     hasAny(hay, ['reseller', 'distributor', 'channel partner', 'implementation partner', 'tally partner', 'erp partner', 'zoho partner', 'software dealer', 'value added reseller', 'var', 'referral partner']).length > 0;
   const isCaPartner =
     caHits.length > 0 &&
     !isStudentOrIntern &&
     !isJuniorEmployee &&
-    hasAny(designationLower, ['managing partner', 'partner', 'founder', 'proprietor', 'owner', 'practicing', 'principal']).length > 0;
+    hasAny(designationLower, ['managing partner', 'designated partner', 'partner', 'founder', 'proprietor', 'owner', 'practicing', 'principal']).length > 0;
 
   // EUDR signals — strictly avoid labeling domestic cafes or general environmentalists as EU exporters!
   const strongEudrHits = hasAny(hay, [

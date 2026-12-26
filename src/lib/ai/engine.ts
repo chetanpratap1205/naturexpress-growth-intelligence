@@ -41,6 +41,7 @@ import {
 import type { MessageStrategy } from '@/lib/constants';
 import type {
   ContactRecord,
+  ContactResearchRecord,
   ConversationMessageRecord,
   OpportunityScoreRecord,
   ProductOpportunityName,
@@ -351,6 +352,44 @@ function serializeVerifiedContact(contact: ContactRecord): string {
   );
 }
 
+export function serializeResearchContext(research?: ContactResearchRecord | null): Record<string, unknown> | null {
+  if (!research || research.insufficient_info) return null;
+  const sourcedFindings = (research.findings || [])
+    .filter((f) => f.verification_status === 'sourced')
+    .slice(0, 6)
+    .map((f) => ({
+      claim: f.claim,
+      source_url: f.source_url,
+      source_type: f.source_type,
+      confidence: f.confidence,
+      evidence: f.evidence,
+    }));
+  const hasUsefulContent = Boolean(
+    research.company_summary ||
+      research.business_model ||
+      research.decision_maker_signal ||
+      sourcedFindings.length > 0 ||
+      (research.recent_developments && research.recent_developments.length > 0),
+  );
+  if (!hasUsefulContent) return null;
+  return {
+    researched_at: research.researched_at,
+    source_mode: research.source_mode,
+    confidence_level: research.confidence_level,
+    company_summary: research.company_summary,
+    industry: research.industry,
+    business_model: research.business_model,
+    location: research.location,
+    current_role_note: research.current_role_note,
+    decision_maker_signal: research.decision_maker_signal,
+    naturexpress_relevance: research.naturexpress_relevance,
+    recent_developments: (research.recent_developments || []).slice(0, 4),
+    recommended_angle: research.recommended_angle,
+    sourced_findings: sourcedFindings,
+    missing_information: (research.missing_information || []).slice(0, 5),
+  };
+}
+
 function buildSuccessMeta(params: {
   provider: AIProviderName;
   usedModel: string;
@@ -420,11 +459,21 @@ function buildFallbackMeta(params: {
 export async function runContactClassification(
   contact: ContactRecord,
   prefs?: Pick<UserPreferencesRecord, 'ai_provider' | 'gemini_model' | 'openai_model'>,
-  options?: { strictNoFallback?: boolean },
+  options?: { strictNoFallback?: boolean; latestResearch?: ContactResearchRecord | null },
 ): Promise<AIResult<ClassificationOutput>> {
   const start = Date.now();
   const promptDef = PROMPT_REGISTRY['classification-engine'];
-  const serialized = serializeVerifiedContact(contact);
+  const researchContext = serializeResearchContext(options?.latestResearch);
+  const serialized = researchContext
+    ? JSON.stringify(
+        {
+          ...JSON.parse(serializeVerifiedContact(contact)),
+          public_research_context: researchContext,
+        },
+        null,
+        2,
+      )
+    : serializeVerifiedContact(contact);
   const inputHash = sha256Short(serialized);
   const { provider, model } = resolveProvider(prefs?.ai_provider);
   const activeModel =
@@ -519,13 +568,16 @@ export async function runMessageGeneration(params: {
   customContext?: string;
   preferredStrategy?: MessageStrategy;
   previousOutbound?: ConversationMessageRecord[];
+  latestResearch?: ContactResearchRecord | null;
   learningMemoryBlock?: string;
   strictNoFallback?: boolean;
 }): Promise<AIResult<MessageGenerationOutput>> {
   const start = Date.now();
   const promptDef = PROMPT_REGISTRY['message-generation'];
+  const researchContext = serializeResearchContext(params.latestResearch);
   const serialized = JSON.stringify({
     contact: JSON.parse(serializeVerifiedContact(params.contact)),
+    public_research_context: researchContext,
     opportunity_assessment: params.score
       ? {
           recommended_product: params.score.recommended_product,

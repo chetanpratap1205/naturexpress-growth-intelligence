@@ -60,13 +60,43 @@ export function resolveWaVertical(
   fullName?: string | null,
 ): WaVertical {
   const blob = `${businessCategory || ''} ${recommendedProduct || ''} ${companyName || ''} ${fullName || ''}`.toLowerCase();
-  if (blob.includes('doctor') || blob.includes('clinic') || blob.includes('dental') || blob.includes('eye') || blob.includes('skin') || blob.includes('ortho') || blob.includes('hospital') || blob.includes('ivf')) {
+  const isNonMedicalFalsePositive = /\b(ac\s+doctor|car\s+doctor|phone\s+doctor|soad\s+media|digixpro|startuplanes|power\s+menz)\b/i.test(blob);
+  const isNonEudrIndustrial = /\b(steel|rolling\s+mill|iron|metal|textile|garment)\b/i.test(blob);
+  if (
+    !isNonMedicalFalsePositive &&
+    (blob.includes('doctor diary') ||
+      blob.includes('clinic') ||
+      blob.includes('dental') ||
+      blob.includes('eye care') ||
+      blob.includes('skin') ||
+      blob.includes('ortho') ||
+      blob.includes('hospital') ||
+      blob.includes('ivf'))
+  ) {
     return 'doctor-diary';
   }
-  if (blob.includes('taxobrain') || /\bca\b/.test(blob) || blob.includes('chartered') || blob.includes('associates') || blob.includes('audit') || blob.includes('tax')) {
+  if (
+    blob.includes('taxobrain') ||
+    /\bca\b/.test(blob) ||
+    blob.includes('chartered') ||
+    blob.includes('audit') ||
+    blob.includes('tax') ||
+    blob.includes('accounting')
+  ) {
     return 'taxobrain';
   }
-  if (blob.includes('eudr') || blob.includes('export') || blob.includes('coffee') || blob.includes('cocoa') || blob.includes('rubber') || blob.includes('wood') || blob.includes('timber') || blob.includes('furniture') || blob.includes('certif') || blob.includes('esg') || blob.includes('spice')) {
+  if (
+    !isNonEudrIndustrial &&
+    (blob.includes('eudr') ||
+      blob.includes('export') ||
+      blob.includes('coffee') ||
+      blob.includes('cocoa') ||
+      blob.includes('rubber') ||
+      blob.includes('wood') ||
+      blob.includes('timber') ||
+      blob.includes('palm oil') ||
+      blob.includes('soy'))
+  ) {
     return 'eudr-compliance';
   }
   return 'other';
@@ -86,17 +116,53 @@ export function buildHighUrgencyWaMessages(params: {
   const greet = buildWaGreeting(params.fullName, params.vertical);
   const co = cleanCompanyLabel(params.companyName, params.fullName);
 
-  // Special case: already REPLIED warm lead — never send a cold pitch!
+  // Special case: already REPLIED warm lead — vertical-aware continuation (never leak EUDR copy to CA/Clinic!)
   if (params.workflowStatus === 'REPLIED') {
+    if (params.vertical === 'doctor-diary') {
+      return {
+        urgent:
+          `${greet}, Chetan here from NatureXpress. Thanks for replying earlier.\n\n` +
+          `Happy to walk you through a quick 10-minute preview of how a branded booking & follow-up setup would look for ${co} — zero commission on repeat patients.\n\n` +
+          `Does today or tomorrow work?`,
+        direct:
+          `${greet}, Chetan from NatureXpress. Following up on your reply — want a quick 10-minute branded clinic preview for ${co}?`,
+        followup:
+          `${greet}, quick nudge so this doesn't slip. Happy to jump on a 10-minute call for ${co} whenever convenient — yes or later?`,
+      };
+    }
+    if (params.vertical === 'taxobrain') {
+      return {
+        urgent:
+          `${greet}, Chetan here from NatureXpress. Thanks for replying earlier.\n\n` +
+          `Happy to show you a concise 10-minute walkthrough on a sample firm — covering partner sign-off, client portal, and controlled deliverable release alongside Tally.\n\n` +
+          `Does today or tomorrow work?`,
+        direct:
+          `${greet}, Chetan from NatureXpress. Following up on your reply — want a quick 10-minute TaxoBrain walkthrough for ${co}?`,
+        followup:
+          `${greet}, quick nudge so this doesn't slip. Happy to share a 10-minute slot for ${co} whenever convenient — yes or later?`,
+      };
+    }
+    if (params.vertical === 'eudr-compliance') {
+      return {
+        urgent:
+          `${greet}, Chetan here from NatureXpress. Thanks for replying earlier.\n\n` +
+          `If any of ${co}'s regulated commodity lots ship to EU buyers, share 5 sample farm coordinates and we'll run a quick readiness check so you see the exact Buyer Passport output live.\n\n` +
+          `Should I keep a 10-min slot today or tomorrow?`,
+        direct:
+          `${greet}, Chetan from NatureXpress. Following up on your reply — want us to run a quick 5-plot EUDR readiness check for ${co}?`,
+        followup:
+          `${greet}, quick nudge so this doesn't slip. Happy to jump on a 10-min call for ${co} whenever convenient — yes or later?`,
+      };
+    }
     return {
       urgent:
-        `${greet}, Chetan here from NatureXpress. Thanks for replying earlier on email/LinkedIn.\n\n` +
-        `With EU shipment compliance checks tightening, I didn't want your EUDR readiness for ${co} to get stuck at the last minute. If you share 5 sample farm coordinates here, we'll run a quick live check and show you the exact buyer-ready passport.\n\n` +
-        `Should I keep a 10-min slot today or tomorrow?`,
+        `${greet}, Chetan here from NatureXpress. Thanks for replying earlier.\n\n` +
+        `Happy to continue our conversation briefly on a 10-minute call for ${co} whenever convenient.\n\n` +
+        `Would today or tomorrow work?`,
       direct:
-        `${greet}, Chetan from NatureXpress. Following up on your earlier reply — want us to run a quick 5-plot EUDR readiness check for ${co} so you see it live in 10 mins?`,
+        `${greet}, Chetan from NatureXpress. Following up on your reply — open to a quick 10-minute chat for ${co}?`,
       followup:
-        `${greet}, quick nudge so this doesn't slip before month-end. Happy to jump on a 10-min call for ${co} whenever convenient — yes or later?`,
+        `${greet}, quick nudge on my last note — yes or later for ${co}?`,
     };
   }
 

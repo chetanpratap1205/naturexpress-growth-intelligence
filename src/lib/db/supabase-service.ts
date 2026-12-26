@@ -7,6 +7,11 @@ import {
 } from '@/lib/ai/engine';
 import { evaluateMessageQuality } from '@/lib/ai/message-quality-gate';
 import {
+  formatReplyLearningMemoryBlock,
+  resolveVerticalEngineId,
+} from '@/lib/ai/vertical-intelligence';
+import { computeAnglePerformance } from '@/lib/campaigns/service';
+import {
   findDuplicateMatch,
   parseLinkedInOrGenericCsv,
   type ParsedImportContact,
@@ -566,7 +571,7 @@ export async function sbGetContactDetail(supabase: SupabaseClient, userId: strin
     .maybeSingle();
   if (!raw) return null;
 
-  const [clsRes, scoresRes, draftsRes, convRes, msgsRes, fuRes, invRes, actRes, logsRes] = await Promise.all([
+  const [clsRes, scoresRes, draftsRes, convRes, msgsRes, fuRes, invRes, actRes, logsRes, researchRes] = await Promise.all([
     supabase.from('contact_classifications').select('*').eq('user_id', userId).eq('contact_id', contactId),
     supabase.from('opportunity_scores').select('*').eq('user_id', userId).eq('contact_id', contactId).order('created_at', { ascending: false }),
     supabase.from('outreach_drafts').select('*').eq('user_id', userId).eq('contact_id', contactId).order('created_at', { ascending: false }),
@@ -576,9 +581,11 @@ export async function sbGetContactDetail(supabase: SupabaseClient, userId: strin
     supabase.from('investor_profiles').select('*').eq('user_id', userId).eq('contact_id', contactId),
     supabase.from('outreach_activities').select('*').eq('user_id', userId).eq('contact_id', contactId).order('created_at', { ascending: false }),
     supabase.from('ai_analysis_logs').select('*').eq('user_id', userId).eq('contact_id', contactId).order('created_at', { ascending: false }),
+    supabase.from('contact_research').select('*').eq('user_id', userId).eq('contact_id', contactId).order('researched_at', { ascending: false }).limit(5),
   ]);
 
   const messages = (msgsRes.data || []) as ConversationMessageRecord[];
+  const research = researchRes.error ? [] : ((researchRes.data || []) as ContactResearchRecord[]);
   const contact = hydrateEnriched(
     [raw as ContactRecord],
     (clsRes.data || []) as ContactClassificationRecord[],
@@ -587,6 +594,7 @@ export async function sbGetContactDetail(supabase: SupabaseClient, userId: strin
     (invRes.data || []) as InvestorProfileRecord[],
     (fuRes.data || []) as FollowUpRecord[],
     messages,
+    research,
   )[0];
 
   const conversations = ((convRes.data || []) as ConversationRecord[]).map((cv) => ({
@@ -807,8 +815,12 @@ export async function sbClassifyContact(supabase: SupabaseClient, userId: string
   const { data: raw } = await supabase.from('contacts').select('*').eq('user_id', userId).eq('id', contactId).is('archived_at', null).maybeSingle();
   if (!raw) return null;
   const contact = raw as ContactRecord;
-  const prefs = await sbGetOrCreatePreferences(supabase, userId);
-  const aiResult = await runContactClassification(contact, prefs);
+  const [prefs, researchRes] = await Promise.all([
+    sbGetOrCreatePreferences(supabase, userId),
+    supabase.from('contact_research').select('*').eq('user_id', userId).eq('contact_id', contactId).order('researched_at', { ascending: false }).limit(1).maybeSingle(),
+  ]);
+  const latestResearch = researchRes.error ? null : ((researchRes.data || null) as ContactResearchRecord | null);
+  const aiResult = await runContactClassification(contact, prefs, { latestResearch });
   const out = aiResult.data;
   const sourceType = aiResult.meta.provider === 'rules_baseline' ? 'rules_baseline' : 'ai_inferred';
 
@@ -925,13 +937,30 @@ export async function sbGenerateDraft(
   const contact = raw as ContactRecord;
   const prefs = await sbGetOrCreatePreferences(supabase, userId);
 
-  const [scoreRes, prevRes] = await Promise.all([
+  const [scoreRes, prevRes, researchRes, draftsRes, convsRes, contactsRes] = await Promise.all([
     supabase.from('opportunity_scores').select('*').eq('user_id', userId).eq('contact_id', contactId).eq('is_latest', true).maybeSingle(),
     supabase.from('conversation_messages').select('*').eq('user_id', userId).eq('contact_id', contactId).eq('direction', 'outbound').order('sent_at', { ascending: true }),
+    supabase.from('contact_research').select('*').eq('user_id', userId).eq('contact_id', contactId).order('researched_at', { ascending: false }).limit(1).maybeSingle(),
+    supabase.from('outreach_drafts').select('contact_id, product_id, angle_id, persuasion_dimension, conversion_strategy, approval_status').eq('user_id', userId).limit(500),
+    supabase.from('conversations').select('contact_id, last_message_at, updated_at, response_category, interest_level').eq('user_id', userId).limit(500),
+    supabase.from('contacts').select('id, workflow_status, meeting_scheduled, is_investor, deal_value_inr').eq('user_id', userId).is('archived_at', null).limit(500),
   ]);
   const score = (scoreRes.data || null) as OpportunityScoreRecord | null;
   const previousOutbound = (prevRes.data || []) as ConversationMessageRecord[];
+  const latestResearch = researchRes.error ? null : ((researchRes.data || null) as ContactResearchRecord | null);
   const language = options.language || prefs.default_language;
+  const verticalForLearning = resolveVerticalEngineId(score, contact);
+  const learningMemoryBlock =
+    !draftsRes.error && !convsRes.error && !contactsRes.error
+      ? formatReplyLearningMemoryBlock({
+          vertical: verticalForLearning,
+          rows: computeAnglePerformance({
+            contacts: (contactsRes.data || []) as ContactRecord[],
+            drafts: (draftsRes.data || []) as OutreachDraftRecord[],
+            conversations: (convsRes.data || []) as ConversationRecord[],
+          }),
+        })
+      : '';
 
   const aiResult = await runMessageGeneration({
     contact,
@@ -941,6 +970,8 @@ export async function sbGenerateDraft(
     customContext: options.customContext,
     preferredStrategy: options.strategy,
     previousOutbound,
+    latestResearch,
+    learningMemoryBlock,
   });
 
   await supabase.from('outreach_drafts').update({ is_active: false }).eq('user_id', userId).eq('contact_id', contactId).eq('is_active', true);
