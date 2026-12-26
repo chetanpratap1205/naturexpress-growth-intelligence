@@ -1,6 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
-  appendUnsubscribeFooter,
   evaluatePreSendGuards,
   getDailyRampLimit,
 } from '@/lib/automation/sequences';
@@ -357,7 +356,9 @@ export async function runDueOutboundEmailSequencesForUser(
       contactId,
       email: targetEmail,
     });
-    const finalBody = appendUnsubscribeFooter((seq.body as string) || '', unsubscribeUrl);
+    // Keep one-click List-Unsubscribe header for Gmail/Resend compliance,
+    // without dumping an ugly raw token URL inside a personal founder email body.
+    const finalBody = `${((seq.body as string) || '').trim()}\n\n(If this isn't relevant, just reply "no".)`;
 
     const res = await sendResendEmail({
       from: getOutreachFromAddress(product),

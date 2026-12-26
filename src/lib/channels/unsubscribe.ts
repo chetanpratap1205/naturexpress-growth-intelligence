@@ -60,7 +60,16 @@ export function verifyUnsubscribeToken(token: string, secret?: string): Unsubscr
 }
 
 export function buildUnsubscribeUrl(payload: UnsubscribePayload, baseUrl?: string, secret?: string): string {
-  const root = (baseUrl || process.env.APP_PUBLIC_BASE_URL || process.env.NEXT_PUBLIC_APP_URL || 'https://growth.naturexpress.in').replace(/\/+$/, '');
+  const candidate = (
+    baseUrl ||
+    process.env.APP_PUBLIC_BASE_URL ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(candidate);
+  const root = !candidate || isLocal ? 'https://growth.naturexpress.in' : candidate;
   const token = createUnsubscribeToken(payload, secret);
   return `${root}/api/unsubscribe?token=${encodeURIComponent(token)}`;
 }
